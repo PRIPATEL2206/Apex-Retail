@@ -52,7 +52,14 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        """SQLAlchemy URL — composed, never hard-coded elsewhere."""
+        """SQLAlchemy URL — composed, never hard-coded elsewhere.
+
+        SQLite gets the file-URL form (`sqlite:///<path>`) — no host/port/auth.
+        Everything else uses `driver://user:pass@host:port/db`.
+        """
+        if self.db_driver.startswith("sqlite"):
+            # db_name carries the file path for SQLite.
+            return f"sqlite:///{self.db_name}"
         return (
             f"{self.db_driver}://{self.db_user}:{self.db_password}"
             f"@{self.db_host}:{self.db_port}/{self.db_name}"

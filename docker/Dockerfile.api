@@ -11,19 +11,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Minimal OS packages: curl for healthcheck, build essentials only if a wheel
-# is missing (psycopg[binary] should mean we don't need them — kept lean).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Dependencies first → leverage layer caching when source changes.
+# Dependencies first → layer caching when source changes.
 COPY requirements.txt ./
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
-# Copy source (respects .dockerignore).
+# Source (respects .dockerignore).
 COPY app ./app
+COPY migrations ./migrations
+COPY alembic.ini ./
 COPY pyproject.toml ./
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 
 # Run as non-root.
 RUN useradd --create-home --uid 1001 apex && chown -R apex:apex /app
@@ -31,10 +33,7 @@ USER apex
 
 EXPOSE 8000
 
-# Healthcheck wired to /health so docker can mark the container unhealthy.
-HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
-# Production server: uvicorn (single worker, fine for the challenge scale).
-# Multi-worker / gunicorn-uvicorn-worker can be swapped in for prod scale-up.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
