@@ -1,0 +1,11 @@
+building an end-to-end Store Intelligence System using raw CCTV footage, event streaming, real-time analytics, anomaly detection, and production-ready APIs.
+ 
+The problem statement covers:
+ 
+Detection & tracking pipeline
+Real-time intelligence APIs
+Event schema design
+Production readiness expectations
+AI-assisted engineering decisions
+Live dashboard requirements
+ 

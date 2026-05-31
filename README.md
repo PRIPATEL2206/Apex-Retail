@@ -1,0 +1,138 @@
+# Apex Retail · Store Intelligence System
+
+**Real-time analytics for 40 brick-and-mortar stores, computed from raw CCTV.**
+
+End-to-end pipeline: `Raw CCTV → Detection → Event Stream → Intelligence API → Live Dashboard`.
+North-star metric: **offline store conversion rate**.
+
+> 🚧 Status: **Batch 1 of 8 — Project Foundation**.
+> The API boots, `/health` is live, and `docker compose up` works.
+> Detection pipeline, ingestion, and analytics endpoints land in subsequent batches
+> (see [BATCH_TRACKER.md](BATCH_TRACKER.md)).
+
+---
+
+## Quick Start (5 commands)
+
+```bash
+git clone <repo-url> apex_retail
+cd apex_retail
+cp .env.example .env
+docker compose up --build -d
+curl http://localhost:8000/health
+```
+
+Expected `/health` response:
+
+```json
+{
+  "status": "ok",
+  "service": "apex-retail-store-intelligence",
+  "version": "0.1.0",
+  "environment": "local",
+  "timestamp": "2026-05-30T..."
+}
+```
+
+OpenAPI docs: <http://localhost:8000/docs>
+
+---
+
+## Local Development (without Docker)
+
+The repo ships with a pre-existing `.venv/` (Python 3.11). Activate it and run:
+
+### Windows (PowerShell)
+```powershell
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+copy .env.example .env
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+### Windows (Git Bash) / macOS / Linux
+```bash
+source .venv/Scripts/activate    # macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Then in another terminal:
+```bash
+curl http://localhost:8000/health
+```
+
+---
+
+## Tests
+
+```bash
+pytest -v                                   # run unit tests
+coverage run -m pytest && coverage report   # with coverage
+```
+
+Coverage target rises to **70%** in Batch 8 (per challenge Part C).
+
+---
+
+## Project Structure
+
+```
+apex_retail/
+├── app/                          # Intelligence API (Clean Architecture)
+│   ├── api/                      # FastAPI routers (presentation)
+│   │   └── routes_health.py      # /health
+│   ├── core/                     # config, logging, middleware, errors
+│   ├── domain/                   # entities + pure rules         (Batch 2+)
+│   ├── services/                 # use-cases                     (Batch 3+)
+│   ├── infra/                    # DB, repos, adapters           (Batch 2+)
+│   └── main.py                   # FastAPI app factory
+├── pipeline/                     # Detection pipeline             (Batch 4+)
+├── tests/                        # pytest (>=70% by Batch 8)
+├── docs/
+│   ├── DESIGN.md                 # architecture + AI-assisted decisions
+│   └── CHOICES.md                # 3 decisions, fully reasoned
+├── data/                         # CCTV clips, POS, layout (gitignored)
+├── docker/Dockerfile.api
+├── docker-compose.yml            # `docker compose up` from repo root
+├── requirements.txt
+├── pyproject.toml
+├── .env.example
+└── BATCH_TRACKER.md              # batch-by-batch progress
+```
+
+---
+
+## Configuration
+
+All runtime config flows through `app/core/config.py` (pydantic-settings) and is
+sourced from `.env`. See [`.env.example`](.env.example) for every knob.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_ENV` | `local` | `local` / `dev` / `prod` |
+| `LOG_LEVEL` | `INFO` | Standard log levels |
+| `LOG_JSON` | `false` | `true` → JSON logs (prod); `false` → human-readable |
+| `API_PORT` | `8000` | API listen port |
+| `DB_HOST` | `localhost` | Set to `db` inside docker-compose |
+| `STALE_FEED_THRESHOLD_MINUTES` | `10` | `/health` STALE_FEED warning threshold |
+
+---
+
+## Acceptance Gate Status (current)
+
+| Check | Status | Notes |
+|---|---|---|
+| 1. `docker compose up` starts the API | ✅ | This batch |
+| 2. README explains how to run detection pipeline | 🔜 | Batch 4 |
+| 3. `POST /events/ingest` accepts events | 🔜 | Batch 3 |
+| 4. `GET /stores/.../metrics` returns valid JSON | 🔜 | Batch 6 |
+| 5. `DESIGN.md` & `CHOICES.md` >250 words each | 🔜 | Filled across batches; finalised in Batch 8 |
+
+---
+
+## License & Data
+
+Challenge artefacts (CCTV clips, POS records, etc.) are **not redistributed**
+in this repository — they live under `data/` and are gitignored.
