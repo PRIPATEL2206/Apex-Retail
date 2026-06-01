@@ -1,8 +1,31 @@
 # DESIGN.md
 
-> Living document. Filled out incrementally each batch. Final form ships in Batch 8.
+> Living document. Final form ships in Batch 8.
 
-## Architecture (current state — Batch 7)
+## Overview
+
+**Apex Retail · Store Intelligence System** turns raw CCTV footage into a
+real-time analytics API for 40 brick-and-mortar stores. The reference
+deployment targets `ST1008` — Purplle's Brigade Road, Bangalore store —
+whose 8-zone layout was reverse-engineered from the provided floor plan.
+
+```
+  ┌────────────┐    ┌──────────────┐    ┌──────────┐    ┌──────────────┐
+  │ CCTV clip  │───▶│ Detection    │───▶│ Events   │───▶│ Intelligence │
+  │ (or synth) │    │ pipeline     │    │ stream   │    │ API + DB     │
+  └────────────┘    │ (YOLOv8 +    │    │ HTTP     │    │  + dashboard │
+                    │  ByteTrack + │    │ batches  │    │  (FastAPI +  │
+                    │  Re-ID +     │    │          │    │   SQLite/PG) │
+                    │  staff cls + │    │          │    └──────────────┘
+                    │  group det)  │    │          │           │
+                    └──────────────┘    └──────────┘           ▼
+                                                    Live WebSocket dashboard
+
+  North-star metric: offline store conversion rate
+                     = unique_purchasers ÷ unique_visitors  (per store, per window)
+```
+
+## Architecture (final state — Batch 8)
 
 Clean Architecture, four layers — each with concrete files now:
 
@@ -42,6 +65,11 @@ Pipeline      →  pipeline/detector.py            DetectorBackend protocol + De
                  pipeline/layouts/brigade_road.py   Real Brigade Road (Bangalore) 8-zone layout
                  pipeline/scenarios/brigade.py      5-archetype 90s demo (buyer/reentry/group/abandoner/staff)
                  pipeline/demo_layout.py         Compatibility shim → brigade layout
+
+Dashboard     →  app/api/routes_dashboard.py     GET /dashboard (HTML) + WS /ws/stores/{id}
+                 app/services/broadcaster.py     In-process pub-sub (per-store)
+                 app/static/dashboard.html       Vanilla JS + Chart.js (CDN)
+                 scripts/replay_events.py        Real-time-paced replay for the demo
 ```
 
 Cross-cutting:

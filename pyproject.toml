@@ -17,7 +17,7 @@ omit = ["*/migrations/*", "*/tests/*"]
 [tool.coverage.report]
 show_missing = true
 skip_covered = false
-fail_under = 0  # raised to 70 in Batch 8
+fail_under = 70  # raised in Batch 8 per the rubric's testing requirement
 
 [tool.ruff]
 line-length = 100

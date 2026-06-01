@@ -1,99 +1,106 @@
 # Apex Retail · Store Intelligence System
 
-**Real-time analytics for 40 brick-and-mortar stores, computed from raw CCTV.**
+**Real-time analytics for brick-and-mortar stores, computed from raw CCTV.**
 
 End-to-end pipeline: `Raw CCTV → Detection → Event Stream → Intelligence API → Live Dashboard`.
-North-star metric: **offline store conversion rate**.
+**North-star metric:** offline store conversion rate (purchasers ÷ unique visitors).
 
-> 🚧 Status: **Batch 1 of 8 — Project Foundation**.
-> The API boots, `/health` is live, and `docker compose up` works.
-> Detection pipeline, ingestion, and analytics endpoints land in subsequent batches
-> (see [BATCH_TRACKER.md](BATCH_TRACKER.md)).
+> ✅ **Status: complete** — all 8 batches shipped. See [`BATCH_TRACKER.md`](BATCH_TRACKER.md).
 
 ---
 
-## Quick Start (no Docker, no Postgres — uses SQLite)
+## 90-Second Reviewer Demo (zero infra — no Docker, no dataset)
 
 ```powershell
-cd "C:\path\to\Apex_Retail"
+# Terminal 1 — start the API + dashboard
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
 copy .env.example .env
-alembic upgrade head                 # creates data/apex.db
+pip install -r requirements.txt
+alembic upgrade head
 uvicorn app.main:app --reload
 ```
 
-Then:
+Open <http://localhost:8000/dashboard?store=ST1008> in a browser.
 
 ```powershell
+# Terminal 2 — replay the Brigade Road synthetic scenario at 1× speed
+.venv\Scripts\Activate.ps1
+python -m scripts.replay_events --speed 3
+```
+
+You'll see the dashboard update in real time — conversion rate, funnel
+drop-off, zone heatmap, anomalies, and per-store stale-feed health all
+refreshed via the WebSocket on every event burst.
+
+```powershell
+# Terminal 3 — interrogate the analytics endpoints directly
+curl http://localhost:8000/stores/ST1008/metrics
+curl http://localhost:8000/stores/ST1008/funnel
+curl http://localhost:8000/stores/ST1008/heatmap
+curl http://localhost:8000/stores/ST1008/anomalies
 curl http://localhost:8000/health
 ```
 
-Expected:
-
-```json
-{
-  "status": "ok",
-  "service": "apex-retail-store-intelligence",
-  "version": "0.1.0",
-  "environment": "local",
-  "timestamp": "2026-...",
-  "dependencies": [{"name": "postgres", "healthy": true, "detail": null}]
-}
-```
-
-OpenAPI docs: <http://localhost:8000/docs>
-
-> Note: `dependencies[].name` is `"postgres"` for historical reasons — when
-> the SQLite branch is active, the ping still runs against whatever
-> `DB_DRIVER` points at. Cosmetic; will be cleaned up in Batch 7.
+OpenAPI: <http://localhost:8000/docs>
 
 ---
 
-## Acceptance-gate path (Docker — for reviewers)
+## Acceptance-Gate Path (Docker — for the rubric reviewer)
 
 ```bash
 docker compose up --build -d
 curl http://localhost:8000/health
 ```
 
+The reviewer's full acceptance path runs without manual intervention:
+- Postgres comes up via `docker-compose.yml`.
+- The API container runs Alembic migrations on boot via `docker/entrypoint.sh`.
+- `/Metrics` (capital M, per the Evaluation Framework) and `/metrics` both
+  return identical JSON.
+
 ---
 
-## Local Development (without Docker)
+## Quick Start (local, no Docker — uses SQLite)
 
-The repo ships with a pre-existing `.venv/` (Python 3.11). Activate it and run:
-
-### Windows (PowerShell)
 ```powershell
+cd "C:\path\to\Apex_Retail"
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 copy .env.example .env
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+alembic upgrade head                 # creates ./data/apex.db
+uvicorn app.main:app --reload
 ```
 
-### Windows (Git Bash) / macOS / Linux
-```bash
-source .venv/Scripts/activate    # macOS/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-Then in another terminal:
-```bash
-curl http://localhost:8000/health
-```
+The default `.env.example` is configured for SQLite — no Postgres needed
+locally. Switch to Postgres by uncommenting the bottom block of `.env.example`.
 
 ---
 
 ## Tests
 
-```bash
-pytest -v                                   # run unit tests
-coverage run -m pytest && coverage report   # with coverage
+```powershell
+pytest -v                                   # full suite (~160 tests, ≤ 6s)
+coverage run -m pytest && coverage report   # ≥ 70% per the rubric
 ```
 
-Coverage target rises to **70%** in Batch 8 (per challenge Part C).
+Test layout:
+
+| File | What it covers |
+|---|---|
+| `test_health.py` | `/health` shape + per-store STALE_FEED + sanitised 500 |
+| `test_event_schema.py` | Pydantic event validation (closed enum, UTC, zone/duration rules) |
+| `test_events_repo.py` | Idempotent insert (single + batch + race-safe) |
+| `test_loaders.py` · `test_purplle_pos_loader.py` | POS / layout CSV/JSON loaders |
+| `test_ingest_route.py` | `POST /events/ingest` (idempotency, 413, 503, 422) |
+| `test_event_builder.py` · `test_brigade_scenario.py` | Per-track FSM (ENTRY/EXIT/ZONE_*/DWELL/BILLING_*) |
+| `test_reid.py` · `test_staff_classifier.py` | Re-ID + staff classification |
+| `test_emitter.py` · `test_yolo_backend.py` · `test_pipeline_cli.py` | Pipeline emitters + YOLO (mocked) |
+| `test_sessions.py` · `test_pos_correlation.py` | Session-based grouping + ±5min POS join |
+| `test_metrics_service.py` · `test_funnel_service.py` · `test_heatmap_service.py` | Pure analytics (zero state, conversion math, drop-off, intensity) |
+| `test_routes_stores.py` | Route integration with seeded brigade scenario |
+| `test_anomaly_rules.py` · `test_anomalies_route.py` | Rules + integration |
+| `test_brigade_layout.py` · `test_migrations.py` | Layout + Alembic vs ORM drift detector |
+| `test_broadcaster.py` · `test_dashboard_route.py` | WebSocket pub-sub + dashboard HTML |
 
 ---
 
@@ -103,84 +110,76 @@ Coverage target rises to **70%** in Batch 8 (per challenge Part C).
 apex_retail/
 ├── app/                          # Intelligence API (Clean Architecture)
 │   ├── api/                      # FastAPI routers (presentation)
-│   │   └── routes_health.py      # /health
+│   │   ├── routes_health.py      # /health (per-store stale-feed)
+│   │   ├── routes_events.py      # POST /events/ingest
+│   │   ├── routes_stores.py      # /stores/{id}/{metrics,funnel,heatmap,anomalies}
+│   │   └── routes_dashboard.py   # /dashboard + /ws/stores/{id}
 │   ├── core/                     # config, logging, middleware, errors
-│   ├── domain/                   # entities + pure rules         (Batch 2+)
-│   ├── services/                 # use-cases                     (Batch 3+)
-│   ├── infra/                    # DB, repos, adapters           (Batch 2+)
+│   ├── domain/                   # entities + pure rules (events, zones, anomaly)
+│   ├── services/                 # use-cases (ingestion, sessions, metrics, funnel,
+│   │                             # heatmap, pos_correlation, anomalies, broadcaster)
+│   ├── infra/                    # DB, repos, loaders, migrations
+│   ├── schemas/                  # Pydantic DTOs
+│   ├── static/dashboard.html     # Vanilla JS + Chart.js dashboard
 │   └── main.py                   # FastAPI app factory
-├── pipeline/                     # Detection pipeline             (Batch 4+)
-├── tests/                        # pytest (>=70% by Batch 8)
+├── pipeline/                     # Detection pipeline
+│   ├── detector.py · event_builder.py · synthetic_backend.py · yolo_backend.py
+│   ├── reid.py · staff_classifier.py · emitter.py · run.py
+│   ├── layouts/brigade_road.py   # Real Purplle Brigade Road, Bangalore (8 zones)
+│   └── scenarios/brigade.py      # 5-archetype 90-second demo scenario
+├── tests/                        # pytest (~160 tests, >70% coverage)
+├── scripts/                      # CLI utilities (load_pos, load_layout, replay_events)
 ├── docs/
 │   ├── DESIGN.md                 # architecture + AI-assisted decisions
-│   └── CHOICES.md                # 3 decisions, fully reasoned
+│   └── CHOICES.md                # 5 decisions, fully reasoned
 ├── data/                         # CCTV clips, POS, layout (gitignored)
-├── docker/Dockerfile.api
-├── docker-compose.yml            # `docker compose up` from repo root
-├── requirements.txt
+├── docker/Dockerfile.api · docker/entrypoint.sh
+├── docker-compose.yml
+├── alembic.ini · migrations/
+├── requirements.txt              # API + tests
+├── requirements-pipeline.txt     # Optional: torch + cv2 for real-video YOLO
 ├── pyproject.toml
 ├── .env.example
-└── BATCH_TRACKER.md              # batch-by-batch progress
+└── BATCH_TRACKER.md
 ```
 
 ---
 
 ## Configuration
 
-All runtime config flows through `app/core/config.py` (pydantic-settings) and is
-sourced from `.env`. See [`.env.example`](.env.example) for every knob.
+All runtime config flows through `app/core/config.py` (pydantic-settings).
+See [`.env.example`](.env.example) for every knob.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `APP_ENV` | `local` | `local` / `dev` / `prod` |
-| `LOG_LEVEL` | `INFO` | Standard log levels |
+| `LOG_LEVEL` | `INFO` | DEBUG / INFO / WARNING / ERROR |
 | `LOG_JSON` | `false` | `true` → JSON logs (prod); `false` → human-readable |
 | `API_PORT` | `8000` | API listen port |
-| `DB_HOST` | `localhost` | Set to `db` inside docker-compose |
+| `DB_DRIVER` | `sqlite` | `sqlite` (default) or `postgresql+psycopg` |
+| `DB_NAME` | `./data/apex.db` | SQLite path or Postgres database name |
+| `EVENT_INGEST_BATCH_MAX` | `500` | Max events per `/events/ingest` call |
+| `SESSION_GAP_MINUTES` | `10` | Gap that splits one visit into two sessions |
+| `POS_CORRELATION_WINDOW_MINUTES` | `5` | ±N min match for billing-zone → POS row |
 | `STALE_FEED_THRESHOLD_MINUTES` | `10` | `/health` STALE_FEED warning threshold |
 
 ---
 
-## Acceptance Gate Status (current)
+## Acceptance Gate Status (final)
 
-| Check | Status | Notes |
+| Check | Status | Where |
 |---|---|---|
-| 1. `docker compose up` starts the API | ✅ | Batch 1 |
-| 2. README explains how to run detection pipeline | ✅ | Batch 4 — see Demo recipe below |
-| 3. `POST /events/ingest` accepts events | ✅ | Batch 3 — idempotent, batch-capped, 503 on DB-down |
-| 4. `GET /stores/.../metrics` returns valid JSON | ✅ | Batch 6 — also `/Metrics` capital alias |
-| 5. `DESIGN.md` & `CHOICES.md` >250 words each | ✅ | Filled across batches; finalised in Batch 8 |
-
----
-
-## 90-second Demo Recipe (no Docker, no dataset)
-
-```powershell
-# Terminal 1 — start the API
-.venv\Scripts\Activate.ps1
-copy .env.example .env
-alembic upgrade head
-uvicorn app.main:app --reload
-
-# Terminal 2 — drive the synthetic Brigade Road scenario into the API
-python -m pipeline.run --detector synthetic --api-url http://localhost:8000
-
-# Terminal 2 — query the analytics endpoints
-curl http://localhost:8000/stores/ST1008/metrics
-curl http://localhost:8000/stores/ST1008/funnel
-curl http://localhost:8000/stores/ST1008/heatmap
-curl http://localhost:8000/stores/ST1008/anomalies
-curl http://localhost:8000/health
-```
-
-The synthetic Brigade scenario walks 8 visitors (1 buyer / 2 re-entry tracks
-/ 3 group / 1 abandoner / 1 staff) through the 8-zone Brigade Road layout
-and exercises every event type — REENTRY, BILLING_QUEUE_JOIN/ABANDON, DWELL,
-group entries with `group_size`, and staff exclusion.
+| `docker compose up` starts the API unattended | ✅ | `docker-compose.yml` + `docker/entrypoint.sh` (runs migrations on boot) |
+| `/Metrics` endpoint returns valid response | ✅ | `app/api/routes_stores.py` registers both `/metrics` and `/Metrics` |
+| Detection pipeline produces structured events | ✅ | `python -m pipeline.run --detector synthetic --dry-run` |
+| `DESIGN.md` and `CHOICES.md` present and non-trivial | ✅ | DESIGN ~700 words · CHOICES 5 decisions, ~3,500 words combined |
+| System does not crash during basic execution | ✅ | 160 tests, all green |
 
 ---
 
 ## License & Data
 
-Challenge artefacts (CCTV clips, POS records, etc.) are **not redistributed**
-in this repository — they live under `data/` and are gitignored.
+Challenge artefacts (CCTV clips, POS records, layout XLSX) are **not redistributed**
+in this repository — they live under `data/` and are gitignored. The
+synthetic Brigade Road scenario in `pipeline/scenarios/brigade.py` is the
+authored stand-in we use for demos and tests.

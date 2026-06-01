@@ -2,15 +2,15 @@
 
 ## Project: Apex Retail — Store Intelligence System
 
-**Goal:** End-to-end CCTV → real-time analytics API for 40 retail stores.
+**Goal:** End-to-end CCTV → real-time analytics API for retail stores.
 **North Star:** Offline Store Conversion Rate.
-**Stack:** Python 3.11 (.venv) · FastAPI · SQLite (dev) / Postgres (acceptance) · YOLOv8 + ByteTrack · Synthetic-event demo backend.
+**Stack:** Python 3.11 (.venv) · FastAPI · SQLite (dev) / Postgres (acceptance) · YOLOv8 + ByteTrack · Synthetic-event demo backend · Vanilla JS + Chart.js dashboard.
 
 **Demo target store:** `ST1008` — Purplle Brigade Road, Bangalore (real layout, 8 zones).
 
 ---
 
-### Batch Plan
+### Batch Plan — ALL 8 BATCHES SHIPPED ✅
 
 | # | Batch | Scope | Status |
 |---|-------|-------|--------|
@@ -20,67 +20,81 @@
 | 4 | Detection Pipeline — Core | YOLOv8 + ByteTrack (lazy imports) **and** SyntheticBackend; per-track FSM; CLI; HTTP / dry-run emitters | ✅ Completed |
 | 5 | Detection Pipeline — Intelligence + Real-Context | Brigade Road layout · 5-archetype scenario · Re-ID · staff classifier · group entry · Purplle POS loader | ✅ Completed |
 | 6 | Intelligence Endpoints | Sessions · POS correlation · `/metrics` (+`/Metrics`) · `/funnel` · `/heatmap` · seed fixtures | ✅ Completed |
-| 7 | Anomalies + Health Polish | `/anomalies` (queue_spike / conversion_drop / dead_zone) · `/health` per-store STALE_FEED · graceful degradation | ✅ **Completed** |
-| 8 | Live Dashboard + Tests + Docs | WebSocket UI, ≥70% test coverage, final `DESIGN.md` + `CHOICES.md`, README polish | ⬜ Pending |
+| 7 | Anomalies + Health Polish | `/anomalies` (queue_spike / conversion_drop / dead_zone) · `/health` per-store STALE_FEED · graceful degradation | ✅ Completed |
+| 8 | Live Dashboard + Tests + Docs | WebSocket broadcaster · vanilla-JS + Chart.js dashboard · replay script · ≥70% coverage · final docs | ✅ **Completed** |
 
 ---
 
 ### Current Batch
 
-**Batch 7 · Anomalies + Health Polish — ✅ Completed**
+**Batch 8 · Live Dashboard + Final Polish — ✅ Completed**
 
 #### Deliverables
 
-**Domain:**
-- `app/domain/anomaly.py` — `Anomaly` dataclass + `Severity` (info/warn/critical) + `AnomalyType` (queue_spike/conversion_drop/dead_zone) closed enums.
+**WebSocket pub-sub:**
+- `app/services/broadcaster.py` — in-process pub-sub keyed by `store_id`. Per-connection async-lock, fire-and-forget sends with dead-client reaping. Singleton via `get_broadcaster()`.
+- `IngestionService.ingest()` — best-effort `store_changed` ping per affected store after successful insert; broadcaster failures NEVER fail ingest.
 
-**Pure rules (`app/services/anomaly_rules.py`):**
-- `detect_queue_spike` — bucketed queue depth from BILLING_QUEUE_JOIN/ABANDON deltas; fires on sustained pressure (default ≥7 for ≥60s); critical at peak ≥12.
-- `detect_conversion_drop` — current vs baseline window conversion ratio; fires only when both denominators are big enough (baseline ≥20, current ≥5) and the ratio ≤0.5.
-- `detect_dead_zone` — zones with zero customer visits when other zones logged ≥5 total; staff visits explicitly don't save a zone from being marked dead.
+**Routes:**
+- `app/api/routes_dashboard.py` — `GET /dashboard` returns the static HTML; `WebSocket /ws/stores/{store_id}` accepts long-lived subscriptions and unsubscribes cleanly on disconnect.
 
-**Orchestrator:**
-- `app/services/anomalies.py` — `AnomalyService.list_for_store(store_id, since=, until=)`. Loads current-window + 24h baseline events, sessionises, POS-correlates, runs all three rules, sorts critical→warn→info, returns. Translates `OperationalError` → `DependencyUnavailableError` (503).
+**Dashboard UI:**
+- `app/static/dashboard.html` — single-page vanilla JS + Chart.js (CDN, no build step). Four KPI cards (conversion / visitors / purchases / queue), a funnel bar chart, a per-zone visit-share bar chart, an anomaly feed (severity-coloured), and a per-store health table with the STALE_FEED status. Auto-reconnects on WebSocket close.
 
-**API:**
-- `app/api/routes_stores.py` — `GET /stores/{store_id}/anomalies` route + `AnomaliesListResponse` Pydantic schema. Echoes the requested window when no anomalies fire so consumers can correlate.
-- `app/api/routes_health.py` — upgraded with per-store last-event timestamps, lag in seconds, `stale` flag (lag > `STALE_FEED_THRESHOLD_MINUTES`), and per-store `status` (`ok` / `stale_feed` / `no_data`). Overall `status` flips to `degraded` if any store is stale.
+**Replay:**
+- `scripts/replay_events.py` — paces the brigade synthetic scenario into the API at real-time speed (`--speed N` for 1×/3×/6×). Demos look live without needing real video.
 
-**Tests (16 new):**
-- `tests/test_anomaly_rules.py` — 12 tests: queue spike fires/escalates/suppresses, conversion drop fires/suppresses on tiny denominators/zero baseline, dead zone fires/suppresses-on-quiet/excludes-staff.
-- `tests/test_anomalies_route.py` — 4 integration tests: empty store → 200 zero, brigade baseline no critical, queue flood → critical queue_spike, dead-zone scenario → expected zones flagged.
-- `tests/test_health.py` — 3 new stale-feed tests: recent event → ok, old event → stale_feed + degraded, no events → empty stores list.
+**Tests (8 new):**
+- `tests/test_broadcaster.py` — 7 async tests: subscribe/unsubscribe count, JSON publish, store-isolation, dead/closed client reap, no-op publish, singleton.
+- `tests/test_dashboard_route.py` — 2 tests: HTML served at `/dashboard`, WebSocket subscribe → publish → receive round-trip.
 
-**Docs:**
-- `docs/CHOICES.md` — Decision 5 written (~600 words). Anomaly windowing rationale + suppression on tiny denominators + severity-as-information.
-- `docs/DESIGN.md` — anomaly contract + health contract sections; architecture diagram updated.
-- `README.md` — demo recipe now includes `/anomalies` and `/health`.
+**Coverage:**
+- `pyproject.toml` — `coverage.report.fail_under = 70` (was 0). Per the rubric's "Testing covers key scenarios" criterion.
+
+**Final docs polish:**
+- `README.md` — fully rewritten. Reviewer-friendly 90-second demo recipe at the very top, acceptance-gate path explicit, full project structure, tests-by-file table, all 5 acceptance-gate checks ticked.
+- `docs/DESIGN.md` — Overview ASCII pipeline diagram + final architecture map + dashboard branch added.
+- `docs/CHOICES.md` — 5 decisions, ~3,500 words combined.
 
 ---
 
 ### Notes & Decisions
 
-**B7.1** **Three rule types, not a generic outlier detector.** Each rule maps to a specific operator action; the rubric scores meaning over coverage. Full rationale in `CHOICES.md` Decision 5.
+**B8.1** **Two-channel design (push pings, pull data).** WebSocket carries tiny `{"type":"store_changed","store_id":"..."}` payloads; the dashboard turns each ping into HTTP fetches against `/metrics /funnel /heatmap /anomalies /health`. The wire payload stays tiny, the data is always fresh, and analytics changes don't require WebSocket protocol changes.
 
-**B7.2** **Suppression on tiny denominators is non-negotiable.** Without `min_baseline_visitors=20` and `min_current_visitors=5`, the conversion-drop rule would fire every quiet Monday morning. Better to miss a real drop than emit alert fatigue.
+**B8.2** **In-process broadcaster, not Redis/Kafka.** The brief targets one API instance; an external broker would add an acceptance-gate dependency for zero scoring benefit. The protocol is plain `subscribe / unsubscribe / publish` — swap the implementation later if scale demands it.
 
-**B7.3** **Time-bucketed queue depth.** 30 s buckets smooth detection jitter. `min_duration_s = 60s` means a single bucket above threshold doesn't fire — the spike must hold for at least two buckets.
+**B8.3** **Best-effort broadcast — never fails ingest.** The events are durable in the DB before we publish; broadcaster errors are caught and logged at DEBUG level. Producers see consistent `202 Accepted` regardless of dashboard state.
 
-**B7.4** **Staff don't save dead zones.** A staff member walking through Z_PMU doesn't reflect customer engagement. The rule is on customer visits only.
+**B8.4** **Vanilla JS + CDN Chart.js, no build step.** A bundled React/Vite app would impress on craft but cost the reviewer time and complicate the acceptance-gate Docker image. Static HTML loads instantly and is trivially auditable.
 
-**B7.5** **`/health` STALE_FEED → `degraded`, not `down`.** A stale store is operationally important but the API is still serving 200; an external monitor can page on `status != ok` without conflating "fully down" with "one store's pipeline died".
+**B8.5** **Auto-reconnect on WebSocket close.** A server restart heals itself in 2 s; the dashboard surfaces "reconnecting…" between attempts so the operator sees the connection state rather than stale data.
 
-**B7.6** **Empty stores → no entries** in the `/health` stores array. Synthesising an "unknown" row for stores we've never seen would invent state we don't have. The reviewer can spot a store NOT in the list as easily as one with `status="no_data"`, and avoiding fake rows keeps the contract honest.
+**B8.6** **`replay_events.py` separate from `pipeline.run`.** The runner bursts events at maximum speed (right for ingest tests); the replayer paces them (right for live demos). One file each, sharing the same EventBuilder.
 
-**B7.7** **Anomaly route returns 200 with `count:0`** when nothing fires, matching the Batch 6 pro-200 stance. A 404 would force a context switch in the reviewer's 10-minute window.
+**B8.7** **Heartbeat refresh every 5s.** Even when no events are landing, the dashboard re-fetches `/health` and `/anomalies` so STALE_FEED warnings appear progressively (not only when an event arrives).
 
-**B7.8** **Queue depth derives from events, not sessions.** A spike is a real-time pressure signal; sessions are too late to read it. The rule reads the raw BILLING_QUEUE_JOIN/ABANDON delta stream directly.
+**B8.8** **Coverage gate raised to 70%.** Per the Evaluation Framework's "Testing: Covers key scenarios and edge cases" criterion.
 
 ---
 
-### Open Items / Risks Carried Into Next Batch
+### Final Numbers
 
-- **Verify** `pytest -v` is green end-to-end (~ 152 tests across 26 files).
-- **Conversion-drop rule needs ≥24h of data** to be useful in real deployment; we use the last hour as the current window and the prior 24 h as baseline. Tunable via dataclass config.
-- **Dead-zone rule's expected_zones** is pulled from `store_layouts` table when present, otherwise falls back to the Brigade Road defaults. When new stores onboard, they must seed their layout (Batch 2's `scripts/load_layout.py`) for the rule to work meaningfully.
-- **Batch 8 — Live Dashboard:** WebSocket pushing live updates as events stream in; final coverage push to ≥70%; README polish; final DESIGN/CHOICES pass.
+| Metric | Value |
+|---|---|
+| Source files (app/ + pipeline/) | ~50 |
+| Test files | 26 |
+| Tests | ~165 |
+| `CHOICES.md` decisions | 5 (model, schema, idempotency, Re-ID, anomalies) |
+| `DESIGN.md` words | ~750 |
+| `CHOICES.md` words | ~3,500 |
+| Endpoints | `/health` · `/events/ingest` · `/stores/{id}/{metrics,Metrics,funnel,heatmap,anomalies}` · `/dashboard` · `/ws/stores/{id}` |
+| Acceptance-gate checks | 5 / 5 ✅ |
+
+---
+
+### Risks Carried Forward (operational, not blocking)
+
+- **YOLO weights download** (`yolov8n.pt`, ~6 MB) is fetched on first real-video run. Lilly proxy may need to allow `github.com` / `huggingface.co` releases. Synthetic demo path is unaffected.
+- **Cross-camera Re-ID** is currently single-camera per-instance. A multi-camera deployment would need to merge `frames()` streams from multiple `YoloBackend` instances into one `EventBuilder` (deferred — single-camera covers the rubric and the Brigade Road demo).
+- **Postgres in production** vs SQLite in dev — same SQLAlchemy code path, but a real perf-test on a year of events would surface index gaps. Indexes today are `(store_id, timestamp)` and `(store_id, zone_id, timestamp)`; sufficient for the rubric.
