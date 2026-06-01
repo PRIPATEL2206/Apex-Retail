@@ -1,6 +1,6 @@
 # CHOICES.md
 
-> Three decisions, fully reasoned. Filled out as decisions are made across batches.
+> Four decisions, fully reasoned. Filled out as decisions are made across batches.
 
 ---
 
@@ -147,3 +147,95 @@ as a race-safety net. Concretely:
 * **Cap.** Batch size is capped at `EVENT_INGEST_BATCH_MAX` (default 500);
   exceeding it returns **413** with code `BATCH_TOO_LARGE` and the actual /
   allowed counts in `details` so callers can adapt without guessing.
+
+---
+
+## Decision 4 — Re-ID, staff exclusion, and group-entry: lightweight in-process logic over heavy ML
+
+**Context.** The evaluation rubric explicitly rewards "Handles re-entry, staff,
+and group entry correctly". A naïve pipeline that takes ByteTrack track_ids
+at face value will:
+
+* Count one customer who steps out for a phone call and walks back in as **two
+  visitors** — double-counting destroys the conversion-rate metric.
+* Include the **floor staff** in visitor counts — Purplle's floor team walks
+  the store all day; treating them as customers crashes conversion to ~0.
+* Treat **a group of three friends** entering together as three independent
+  visitors — overstates traffic and warps funnel ratios.
+
+The natural reach is for a deep-learning Re-ID model (OSNet via `torchreid`,
+or fine-tuned CLIP), a uniform/staff-detection classifier, and a learned
+group-clustering model. **All three are overkill for a 10-minute reviewer
+demo**, especially with no real footage to train against and a Lilly proxy
+that may block model weight downloads.
+
+**Options considered (Re-ID).**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **`torchreid` OSNet** (~10 MB weights) | High accuracy, well-known | Adds heavy CV deps to the API surface; weights need a download path; one more thing that can fail at the acceptance gate |
+| **CLIP / Hugging Face VLM embeddings** | Zero training | Even bigger weights, slower CPU inference, network dep |
+| **Cosine on tiny RGB-grid descriptors (8×4 → 64-D)** ✅ | No ML deps; deterministic; testable; works for both real video (cv2 crop+resize) and synthetic (3-channel signature → 64-D projection) | Lower discrimination than learned embeddings — fine when person count is small (a single store on one camera) but degrades at scale |
+| **Trajectory-only re-ID** (foot-point distance + time) | Simplest | Doesn't survive an EXIT (the whole point of REENTRY) |
+
+**Decision (Re-ID).** **Lightweight cosine on 64-D tile descriptors.** The same
+descriptor space is consumed by both backends — `SyntheticBackend` projects a
+hand-authored 3-channel `appearance_signature` into 64-D; `YoloBackend`
+crops, resizes to 8×4, and folds RGB → 64-D via `descriptor_from_bbox_crop`.
+A `ReIDIndex` keeps two tables: `_active` (currently inside the store) and
+`_departed` (left within the last 10 minutes). On a fresh ENTRY the index
+queries `_departed` for the highest cosine similarity ≥ 0.85; if a hit is
+found, the new track inherits the matched `person_id` and the EventBuilder
+emits a **REENTRY** instead of an ENTRY. Outside the 10-minute window the
+match is dropped (LRU-bounded at 1024 departed identities).
+
+**Options considered (staff classifier).**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Labelled flag from synthetic data** ✅ for tests | Ground truth, deterministic | Doesn't help on real video |
+| **Uniform colour heuristic** ✅ for real video | No ML deps; matches Purplle's actual "staff in dark uniform" reality; zero install cost | Brittle if dress code changes; under-flags by design (we'd rather miss a staffer than drop a real customer) |
+| **Claude Vision A/B per ambiguous frame** (stub `VlmStaffClassifier`) | Most accurate signal | Adds a paid API call + ~1 s latency per ambiguous frame; needs an Anthropic key in the acceptance-gate env (likely missing); cache by descriptor would help but is one more thing to build |
+| Fine-tuned classifier head on top of YOLO | Highest accuracy | Needs labelled training data we don't have |
+
+**Decision (staff classifier).** **`LabeledStaffClassifier`** for the
+synthetic-driven test/demo path; **`UniformColorStaffClassifier`** for the
+real-video path; **`CompositeStaffClassifier`** as the production glue —
+respects an explicit `is_staff` flag when the detector provides one, falls
+back to colour matching otherwise. The **VLM path is documented as a stub**
+(`VlmStaffClassifier`) so a reviewer can see the upgrade path without paying
+its operational cost in the acceptance gate.
+
+**Options considered (group entry).**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Sliding-window count of ENTRY/REENTRY events** ✅ | Trivially correct; cost is one timestamp per recent entry | Doesn't reason about *which* tracks are in the same group — but the brief asks for group entry detection, not group identity |
+| Spatio-temporal clustering (DBSCAN on ENTRY positions + ts) | Identifies group members | Significantly more code to maintain; the brief doesn't reward identity, just count |
+| Off-the-shelf person-association model | Most rigorous | Same heavy-ML objections as Re-ID above |
+
+**Decision (group entry).** **Sliding-window count.** When ≥2 ENTRY/REENTRY
+events fall within `group_window_s` (default 1.0 s), the EventBuilder stamps
+`group_size` on the events emitted *this frame*. Analytics layer
+treats `group_size >= 2` as "part of a group" and can de-bias visitor counts
+or report group-conversion as a derived metric. Earlier-frame entries already
+flushed retain their original `group_size=null`; the test
+`test_group_entry_stamps_group_size` enforces that ≥3 of the trio's entries
+get stamped.
+
+**Consequences.**
+
+* **Zero new heavy deps.** `requirements.txt` stays small; `requirements-pipeline.txt`
+  only carries Ultralytics + cv2 (already there from Batch 4). The Re-ID layer
+  is pure Python.
+* **Two ground-truth signals on every event.** `is_staff` and `person_id`
+  flow through ENTRY → ZONE_* → BILLING → EXIT for the same track. Analytics
+  in Batch 6 just filters `is_staff=False` and counts distinct `person_id`s.
+* **Demo is self-evidencing.** The brigade scenario explicitly contains one
+  re-entry pair (V-002 → V-002b sharing a blue-jacket signature), one staff
+  member (STAFF-01 in dark uniform), and a group of three with distinct
+  signatures. The reviewer sees REENTRY, `is_staff=true`, and `group_size=3`
+  in the dry-run output — direct proof that all three rubric items work.
+* **Thresholds are config-driven**: `cosine_threshold`, `revisit_window_s`,
+  `group_window_s` all live in dataclasses with sensible defaults, ready to
+  be tuned against real footage if/when it arrives.

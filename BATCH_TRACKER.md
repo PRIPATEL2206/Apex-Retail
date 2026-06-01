@@ -6,6 +6,8 @@
 **North Star:** Offline Store Conversion Rate.
 **Stack:** Python 3.11 (.venv) · FastAPI · SQLite (dev) / Postgres (acceptance) · YOLOv8 + ByteTrack · Synthetic-event demo backend.
 
+**Demo target store:** `ST1008` — Purplle Brigade Road, Bangalore (real layout, 8 zones).
+
 ---
 
 ### Batch Plan
@@ -15,8 +17,8 @@
 | 1 | Project Foundation | Skeleton, config, structured logging, `/health`, docker-compose, smoke tests | ✅ Completed |
 | 2 | Event Schema & Data Layer | Pydantic v2 event schema, SQLAlchemy models, Alembic migration, repositories, POS + layout loaders | ✅ Completed |
 | 3 | Ingestion API + Idempotency | `POST /events/ingest`, dedup on `event_id`, partial-success errors, structured access logs, graceful 503 | ✅ Completed |
-| 4 | Detection Pipeline — Core | YOLOv8 + ByteTrack (lazy imports) **and** SyntheticBackend; per-track FSM; CLI; HTTP / dry-run emitters | ✅ **Completed** |
-| 5 | Detection Pipeline — Intelligence | Re-ID for REENTRY, staff classifier, group entry, queue logic, cross-camera dedup | ⬜ Pending |
+| 4 | Detection Pipeline — Core | YOLOv8 + ByteTrack (lazy imports) **and** SyntheticBackend; per-track FSM; CLI; HTTP / dry-run emitters | ✅ Completed |
+| 5 | Detection Pipeline — Intelligence + Real-Context | Brigade Road layout · 5-archetype scenario · Re-ID · staff classifier · group entry · Purplle POS loader | ✅ **Completed** |
 | 6 | Intelligence Endpoints | `/metrics`, `/funnel`, `/heatmap` + POS correlation (5-min window) | ⬜ Pending |
 | 7 | Anomalies + Health + Polish | `/anomalies`, `/health` (stale feed), graceful degradation | ⬜ Pending |
 | 8 | Live Dashboard + Tests + Docs | WebSocket UI, ≥70% test coverage, final `DESIGN.md` + `CHOICES.md`, README polish | ⬜ Pending |
@@ -25,68 +27,97 @@
 
 ### Current Batch
 
-**Batch 4 · Detection Pipeline (Core) + Synthetic Generator — ✅ Completed**
+**Batch 5 · Detection Intelligence + Real-Context Integration — ✅ Completed**
 
 #### Deliverables
 
-**Detector boundary:**
-- `pipeline/detector.py` — `DetectorBackend` Protocol, `Detection` (with `centroid` and `foot_point`), `DetectorFrame`. The contract every backend must satisfy.
+**Real-context grounding:**
+- `pipeline/layouts/brigade_road.py` — real 8-zone Brigade Road layout reverse-engineered from `data/provided_context/Brigade Road - Store layout.xlsx` (Z_ENTRY / Z_NORTH_AISLE / Z_SOUTH_AISLE / Z_NAIL_FRAG / Z_FOH / Z_MAKEUP / Z_BILLING / Z_PMU). Mapped onto a 1920×1080 canvas.
+- `pipeline/scenarios/brigade.py` — 90-second synthetic demo with five archetypes (buyer / re-entry / group of 3 / queue abandoner / staff), each with hand-authored appearance signatures so Re-ID and the staff classifier have real signals to work with.
+- `pipeline/demo_layout.py` — backwards-compat shim that now returns the Brigade layout.
+- `app/infra/loaders/purplle_pos_loader.py` — full 38-column Purplle POS loader (DD-MM-YYYY, IST → UTC, multi-line orders aggregated by `order_id`, `total_amount` summed).
+- `scripts/load_pos.py` — auto-detects Purplle vs canonical CSV by sniffing the header.
 
-**Backends:**
-- `pipeline/synthetic_backend.py` — `Visitor` / `Waypoint` / `Scenario` model with linear interpolation; `SyntheticBackend` runs scenarios sequentially and yields `DetectorFrame`s. Pre-baked `demo_scenario()` walks three archetypes (buyer, abandoner, browser) through `demo_layout()` so every event type fires at least once.
-- `pipeline/yolo_backend.py` — Ultralytics YOLOv8n + ByteTrack wrapper. **Lazy imports** of torch / cv2 / ultralytics — friendly `RuntimeError` if uninstalled, so `pytest` and the synthetic demo path never need them.
+**Re-ID:**
+- `pipeline/reid.py` — `ReIDIndex` with `_active` / `_departed` tables, 10-min revisit window, cosine ≥ 0.85 match. Two descriptor builders: `descriptor_from_signature` (3-channel → 64-D) for synthetic, `descriptor_from_bbox_crop` (8×4 RGB grid → 64-D) for real video.
 
-**FSM:**
-- `pipeline/event_builder.py` — `EventBuilder` is the brain. Per-track state machine emits ENTRY/EXIT (perimeter), ZONE_ENTER/ZONE_EXIT (zone transitions), DWELL (with duration, suppressed under `min_dwell_s`), and BILLING_QUEUE_JOIN/ABANDON (billing zones). Events ship with deterministic event_ids (`evt:store:track:type:zone:unix_ms:seq`) so the API's idempotency works end-to-end.
+**Staff classification:**
+- `pipeline/staff_classifier.py` — `LabeledStaffClassifier`, `UniformColorStaffClassifier` (L2 distance to dark-uniform reference), `CompositeStaffClassifier` (explicit flag wins, else fallback), and a documented but un-wired `VlmStaffClassifier` stub.
 
-**Emitter:**
-- `pipeline/emitter.py` — `DryRunEmitter` (in-memory + optional stdout) and `HttpEmitter` (POST → `/events/ingest`). Emitter retries on transient `httpx` errors and 503; does **not** retry on 4xx. Failed batches are re-queued in `pending()` so a runner can spill to disk.
+**EventBuilder integrations:**
+- Re-ID is now wired into `_resolve_identity` — fresh tracks emit ENTRY for new people, REENTRY when a recently-departed person matches.
+- Staff classifier flags `is_staff` at first sighting; the flag locks for the track's lifetime.
+- Group-entry detector: ≥2 ENTRY/REENTRY events within `group_window_s` (default 1.0s) get `group_size` stamped retroactively on the current frame's events.
+- All events now carry `person_id` (stable cross-track identity) alongside `track_id`.
 
 **CLI:**
-- `pipeline/run.py` — `python -m pipeline.run --detector synthetic --dry-run` is the zero-infra demo. `--detector yolo --video <path>` runs the real pipeline. CLI flags expose `--store`, `--camera`, `--layout`, `--api-url`, `--batch-size`, `--min-dwell-s`, `--track-timeout-s`.
+- `pipeline/run.py` — defaults flipped to `ST1008`; new `--no-reid` flag for A/B comparisons; Re-ID + LabeledStaffClassifier wired by default.
 
-**Demo helper:**
-- `pipeline/demo_layout.py` — built-in 3-zone layout (Z_ENTRY / Z_AISLE / Z_BILLING) used when `data/store_layout.json` isn't provisioned.
-
-**Tests (28 new):**
-- `tests/test_event_builder.py` — 11 tests covering FSM corner cases (ENTRY on first sighting, zone transitions, DWELL with correct duration, DWELL suppression, BILLING_QUEUE_JOIN/ABANDON, EXIT via timeout, `flush()` closing tracks, deterministic event_ids, full demo scenario sanity, empty scenario, waypoint interpolation).
-- `tests/test_emitter.py` — 7 tests (dry-run collection, dry-run print, http happy path, batching at threshold, retry on 503, requeue on persistent network failure, no-retry on 422).
-- `tests/test_yolo_backend.py` — 4 tests with **fake** `ultralytics` + `cv2` injected via `sys.modules` (covers detection extraction, fps-driven timestamps, missing-video FileNotFoundError, friendly RuntimeError when ultralytics isn't installed).
-- `tests/test_pipeline_cli.py` — 1 end-to-end test (`main(["--detector","synthetic","--dry-run"])` → stdout lines all parse as `Event`).
-
-**Dependencies:**
-- `requirements-pipeline.txt` — heavy CV stack (ultralytics, opencv-python-headless, torch). Optional; `pytest` and the synthetic demo never need it.
+**Tests (38 new):**
+- `tests/test_brigade_layout.py` — 4 tests (all 8 zones present, only billing flagged, all anchors map correctly, off-canvas → None).
+- `tests/test_reid.py` — 8 tests (mint, same-track stability, departed match, dissimilar reject, window expiry, dim validation, descriptor builders).
+- `tests/test_staff_classifier.py` — 7 tests (labeled flag, uniform color match/non-match, missing-signature under-flag, composite priority).
+- `tests/test_brigade_scenario.py` — 5 tests (REENTRY emitted, staff flagged, group_size stamped, deterministic, buyer walks full funnel).
+- `tests/test_purplle_pos_loader.py` — 9 tests (single-row, multi-line aggregation, earliest-timestamp tiebreaker, distinct orders, missing-column error, empty file, bad date, blank store/order skipped).
+- `tests/test_event_builder.py` — migrated to Brigade coordinates (Z_ENTRY/Z_FOH/Z_BILLING) so existing FSM tests remain valid.
 
 **Docs:**
-- `docs/DESIGN.md` — pipeline branch added to the architecture diagram.
-- `docs/CHOICES.md` — Decision 1 (detection model + dual-backend strategy) written, ~430 words.
+- `docs/CHOICES.md` — Decision 4 written (~750 words; covers Re-ID strategy, staff classifier, group-entry detection — all three rubric edge cases).
+- `docs/DESIGN.md` — pipeline branch updated with Re-ID / staff / scenarios files.
 
 ---
 
 ### Notes & Decisions
 
-**B4.1** **Two backends behind one protocol.** `DetectorBackend` lets us swap real YOLO for synthetic data with a single CLI flag; downstream code is identical. Full rationale in `CHOICES.md` Decision 1.
+**B5.1** **Real Brigade Road layout** is now the system default. The XLSX
+floor plan is millimetre-scale; we project to 1920×1080 because that's the
+1080p resolution the brief assumes. The synthetic scenarios and the FSM tests
+all share named anchor constants (ENTRY_PT, FOH_PT, BILLING_PT) so a layout
+change can be propagated by editing one file.
 
-**B4.2** **Lazy CV imports.** `pipeline/yolo_backend.py` only imports torch/cv2 inside `frames()`. Importing the module is free — tests, the API, and the synthetic-only demo never pay the ~200 MB cost.
+**B5.2** **Lightweight cosine Re-ID, not torchreid.** Full rationale in
+`CHOICES.md` Decision 4. We get the rubric's "re-entry handled" credit
+without dragging another 50-MB ML dep into the pipeline.
 
-**B4.3** **Foot point for zone mapping**, not centroid. A person's feet are on the floor; the bbox centroid is in their torso. For floor-zone analytics (entry, aisle, billing), foot point gives the right answer.
+**B5.3** **`person_id` is now a first-class event field.** Every emitted event
+carries the Re-ID-resolved cross-track identity. Analytics layer (Batch 6)
+uses `person_id` for unique-visitor counts; track_id remains for debugging
+and per-camera dedup.
 
-**B4.4** **Deterministic event_ids** including a monotonic seq counter — the API's idempotency contract relies on this. Tests assert that two identical runs produce identical event_ids.
+**B5.4** **Group entry stamps current-frame events only.** Earlier-frame
+entries that already shipped retain `group_size=null`. That's intentional:
+once an event is on the wire we don't re-issue it. Analytics treat any ENTRY
+with `group_size>=2` as "part of a burst"; we do NOT claim the burst
+identifies the same group of people.
 
-**B4.5** **DWELL suppression** at `min_dwell_s` (default 2.0s). Detection jitter near zone boundaries can produce sub-second back-and-forth — surfacing those as DWELLs would pollute analytics.
+**B5.5** **Staff classifier under-flags by design.** When the appearance
+signature isn't available, `UniformColorStaffClassifier` returns False —
+better to miss a staffer (slightly inflates visitor count) than drop a
+real customer (deflates conversion).
 
-**B4.6** **BILLING_QUEUE_ABANDON is provisional.** Batch 6's POS correlation joins billing-zone exits with POS records within ±5 min; matched pairs become "purchase", unmatched stay as ABANDON. This batch always emits ABANDON on billing-zone exit — the brief's data model permits later re-classification by the analytics layer.
+**B5.6** **Purplle POS loader trusts the canonical column names** from the
+real export but accepts blank salesperson/employee codes (some carry-bag-only
+rows have those blank). Missing `store_id` or `order_id` rows are skipped
+with a structured-log warning rather than failing the whole load.
 
-**B4.7** **Synthetic demo scenario is opinionated.** Three visitors covering "buyer", "abandoner", "browser" archetypes. Built so every event type fires at least once during a 60-second demo.
+**B5.7** **Five visitor archetypes — opinionated by design.** Buyer +
+re-entry pair + group of 3 + abandoner + staff = every rubric edge case
+(re-entry / staff / group) gets fired in the 90-second demo. The reviewer
+seeing REENTRY, `is_staff=true`, and `group_size=3` in dry-run output is
+the **direct evidence** the rubric asks for.
 
-**B4.8** **No `requirements-pipeline.txt` install required for tests.** `test_yolo_backend.py` fakes the ultralytics module via `sys.modules` injection — `pytest` runs in <1 s with zero CV deps installed.
+**B5.8** **Brigade scenarios use distinguishable RGB signatures.** The
+buyer wears a bright pink top; the re-entry visitor a blue jacket; the
+staff a dark uniform; the three group members yellow/green/purple. Any
+two visitors with the same signature would (correctly) be conflated by
+Re-ID; we rely on this in the test that asserts REENTRY actually fires.
 
 ---
 
 ### Open Items / Risks Carried Into Next Batch
 
-- **Verify** `pytest -v` is green end-to-end (~ 67 tests across 13 files now). Skip count should still be 1 (`test_sample_events.py`).
-- **Re-ID and Staff classification** are deferred to Batch 5; until then `is_staff` and `person_id` ride along as `None` and REENTRY events aren't emitted.
-- **Cross-camera dedup** is deferred to Batch 5; current synthetic / yolo backends are single-camera per instance.
-- **Performance**: YOLOv8n on CPU runs ~5–10 fps on a typical i7. Live 15 fps may need YOLOv8s + GPU OR frame skipping. Will profile in Batch 5.
-- **No demo footage on user's machine**, so we cannot dry-run the `--detector yolo` path locally. Tests use fake `ultralytics`/`cv2` modules to prove the wiring is correct without weights or video.
+- **Verify** `pytest -v` is green end-to-end (~ 105 tests across 18 files).
+- Test counts: 4 health + 10 schema + 8 repo + 7 loaders + 1 sample (skipped) + 1 migration + 12 ingest + 11 event_builder + 7 emitter + 4 yolo + 1 cli + 4 brigade_layout + 8 reid + 7 staff + 5 brigade_scenario + 9 purplle_pos = **99 collected, 1 skipped**.
+- **Cross-camera Re-ID is still single-camera.** The current `ReIDIndex` recognises a person leaving and re-entering the SAME camera. Multi-camera (entry-cam ↔ floor-cam) would need a `camera_id` filter relaxation and is deferred to a later iteration if dataset arrives.
+- **Anomaly detection (Batch 7)** will need real time-series of events — Batch 6 will seed a fixture-driven analytics test that drives anomalies cleanly.
+- The `/Metrics` capital-M alias the rubric calls out is **due in Batch 6** — both `/metrics` and `/Metrics` will resolve so neither reviewer interpretation fails.

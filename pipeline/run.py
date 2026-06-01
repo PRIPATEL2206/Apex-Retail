@@ -38,6 +38,9 @@ from pipeline.demo_layout import demo_layout
 from pipeline.detector import DetectorBackend
 from pipeline.emitter import DryRunEmitter, Emitter, HttpEmitter
 from pipeline.event_builder import EventBuilder, EventBuilderConfig
+from pipeline.layouts import BRIGADE_STORE_ID
+from pipeline.reid import ReIDIndex
+from pipeline.staff_classifier import LabeledStaffClassifier
 from pipeline.synthetic_backend import SyntheticBackend, demo_scenario
 
 
@@ -58,7 +61,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="synthetic",
         help="Backend to use. 'synthetic' needs no extra deps.",
     )
-    p.add_argument("--store", default="STORE_DEMO_001")
+    p.add_argument("--store", default=BRIGADE_STORE_ID)
     p.add_argument("--camera", default="CAM_FLOOR_01")
 
     # Layout
@@ -100,6 +103,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Event builder tuning
     p.add_argument("--min-dwell-s", type=float, default=2.0)
     p.add_argument("--track-timeout-s", type=float, default=5.0)
+    p.add_argument(
+        "--no-reid",
+        action="store_true",
+        help="Disable Re-ID (REENTRY events). Useful for A/B comparisons.",
+    )
 
     return p.parse_args(argv)
 
@@ -181,6 +189,11 @@ def run(args: argparse.Namespace) -> int:
             track_timeout_s=args.track_timeout_s,
             min_dwell_s=args.min_dwell_s,
         ),
+        reid=None if args.no_reid else ReIDIndex(),
+        # Synthetic visitors carry ground-truth `is_staff`; for real video the
+        # caller can swap in `UniformColorStaffClassifier` from
+        # pipeline.staff_classifier.
+        staff_classifier=LabeledStaffClassifier(),
     )
 
     log.info(

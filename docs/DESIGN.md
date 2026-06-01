@@ -2,7 +2,7 @@
 
 > Living document. Filled out incrementally each batch. Final form ships in Batch 8.
 
-## Architecture (current state — Batch 4)
+## Architecture (current state — Batch 5)
 
 Clean Architecture, four layers — each with concrete files now:
 
@@ -18,16 +18,20 @@ Domain        →  app/domain/events.py       EventType enum, zone-bound rules
 Infrastructure→  app/infra/db.py            SQLAlchemy engine + session factory
                  app/infra/models.py        ORM (events, pos_transactions, store_layouts)
                  app/infra/repositories/    EventRepository, POSRepository, StoreLayoutRepository
-                 app/infra/loaders/         pos_loader.py, layout_loader.py
+                 app/infra/loaders/         pos_loader.py · purplle_pos_loader.py · layout_loader.py
                  migrations/                Alembic baseline (0001_initial)
 
-Pipeline      →  pipeline/detector.py       DetectorBackend protocol + Detection / DetectorFrame
-                 pipeline/event_builder.py  Per-track FSM → Events
-                 pipeline/synthetic_backend.py  Scripted visitors (demo / tests)
-                 pipeline/yolo_backend.py   YOLOv8 + ByteTrack (lazy imports)
-                 pipeline/emitter.py        DryRunEmitter / HttpEmitter (with retry)
-                 pipeline/run.py            CLI: python -m pipeline.run --detector ...
-                 pipeline/demo_layout.py    Built-in 3-zone layout
+Pipeline      →  pipeline/detector.py            DetectorBackend protocol + Detection / DetectorFrame
+                 pipeline/event_builder.py       Per-track FSM → Events (Re-ID + staff + groups)
+                 pipeline/synthetic_backend.py   Scripted visitors (demo / tests)
+                 pipeline/yolo_backend.py        YOLOv8 + ByteTrack (lazy imports)
+                 pipeline/reid.py                ReIDIndex (cosine on 64-D descriptors)
+                 pipeline/staff_classifier.py    Labeled / UniformColor / Composite / VLM stub
+                 pipeline/emitter.py             DryRunEmitter / HttpEmitter (with retry)
+                 pipeline/run.py                 CLI: python -m pipeline.run --detector ...
+                 pipeline/layouts/brigade_road.py   Real Brigade Road (Bangalore) 8-zone layout
+                 pipeline/scenarios/brigade.py      5-archetype 90s demo (buyer/reentry/group/abandoner/staff)
+                 pipeline/demo_layout.py         Compatibility shim → brigade layout
 ```
 
 Cross-cutting:
@@ -63,10 +67,10 @@ timestamps — fine for unit tests; Postgres preserves it in prod.
 
 ## AI-Assisted Decisions
 
-_Expanded in Batches 5–8 as the interesting decisions land._
+_Expanded in Batches 6–8 as the interesting decisions land._
 
 1. **(Batch 4)** Detection model selection — see `CHOICES.md` Decision 1.
-2. **(Batch 5)** Re-ID strategy for REENTRY.
+2. **(Batch 5)** Re-ID, staff exclusion, group entry — see `CHOICES.md` Decision 4.
 3. **(Batch 7)** Anomaly detection windowing.
 
 ## Observability

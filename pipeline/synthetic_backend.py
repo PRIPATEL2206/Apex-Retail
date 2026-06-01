@@ -49,6 +49,11 @@ class Visitor:
     bbox_size: tuple[float, float] = (60.0, 160.0)   # (w, h) — typical 1080p person
     confidence: float = 0.92
     is_staff: bool | None = None
+    # 3-channel RGB signature in [0, 1] used by:
+    #   * Re-ID — to recognise REENTRY of "the same person".
+    #   * Staff classifier — to flag dark / uniform-coloured visitors.
+    # Two visitors with the same signature are considered the same person.
+    appearance_signature: tuple[float, float, float] | None = None
 
     def position_at(self, t_offset_s: float) -> tuple[float, float] | None:
         """Linear interpolation between waypoints. Returns None outside range."""
@@ -136,6 +141,11 @@ class SyntheticBackend:
                         bbox=bbox,
                         confidence=v.confidence,
                         is_staff=v.is_staff,
+                        extras=(
+                            {"appearance_signature": list(v.appearance_signature)}
+                            if v.appearance_signature is not None
+                            else {}
+                        ),
                     )
                 )
             yield DetectorFrame(
@@ -152,60 +162,15 @@ class SyntheticBackend:
 
 
 def demo_scenario(camera_id: str = "CAM_FLOOR_01", start: datetime | None = None) -> Scenario:
-    """A 60-second demo: three visitors, varied paths.
+    """Default demo scenario.
 
-    Designed against `demo_layout()` in `pipeline.demo_layout` (also used by
-    the CLI default). The polygons there carve the 1920x1080 image into:
-        Z_ENTRY    — strip near the bottom (y ∈ [950, 1080], x ∈ [0, 1920])
-        Z_AISLE    — middle band      (y ∈ [400, 949])
-        Z_BILLING  — top-right rectangle (x ∈ [1400, 1920], y ∈ [50, 399])
-
-    Visitor A (V-001) — buyer:
-        enters → walks through aisle → joins billing → leaves billing → exits.
-    Visitor B (V-002) — abandoner:
-        enters → joins billing immediately → leaves without lingering. Should
-        produce a short BILLING_QUEUE_ABANDON.
-    Visitor C (V-003) — browser, never reaches billing:
-        enters → spends time in aisle → exits.
+    Delegates to the real Brigade Road, Bangalore scenario in
+    `pipeline.scenarios.brigade` so old callers (Batch 4 tests, the CLI)
+    transparently use the real archetypes (buyer / re-entry / group /
+    abandoner / staff) against the real 8-zone layout.
     """
-    return Scenario(
-        camera_id=camera_id,
-        duration_s=60.0,
-        fps=5.0,
-        start_time=start,
-        visitors=(
-            # Buyer
-            Visitor(
-                track_id="V-001",
-                waypoints=(
-                    Waypoint(0.0, (200.0, 1020.0)),     # ENTRY zone
-                    Waypoint(8.0, (700.0, 700.0)),      # AISLE
-                    Waypoint(20.0, (1200.0, 600.0)),    # AISLE → toward billing
-                    Waypoint(28.0, (1600.0, 250.0)),    # BILLING enter
-                    Waypoint(45.0, (1700.0, 250.0)),    # BILLING (queue dwell)
-                    Waypoint(50.0, (1500.0, 600.0)),    # back to AISLE
-                    Waypoint(58.0, (300.0, 1020.0)),    # ENTRY → exit
-                ),
-            ),
-            # Abandoner — quickly joins billing, leaves
-            Visitor(
-                track_id="V-002",
-                waypoints=(
-                    Waypoint(2.0, (400.0, 1020.0)),
-                    Waypoint(15.0, (1500.0, 250.0)),    # BILLING (short)
-                    Waypoint(20.0, (1500.0, 250.0)),
-                    Waypoint(30.0, (500.0, 1020.0)),    # leaves
-                ),
-            ),
-            # Browser
-            Visitor(
-                track_id="V-003",
-                waypoints=(
-                    Waypoint(5.0, (600.0, 1020.0)),
-                    Waypoint(15.0, (800.0, 700.0)),
-                    Waypoint(35.0, (900.0, 700.0)),     # long dwell in AISLE
-                    Waypoint(55.0, (700.0, 1020.0)),
-                ),
-            ),
-        ),
-    )
+    # Local import to avoid a circular ref: brigade scenario imports Visitor /
+    # Waypoint / Scenario from this module.
+    from pipeline.scenarios.brigade import brigade_demo_scenario
+
+    return brigade_demo_scenario(camera_id=camera_id, start=start)

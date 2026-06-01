@@ -1,4 +1,4 @@
-# PROMPT (Claude, Batch 4):
+# PROMPT (Claude, Batch 4 → updated Batch 5):
 #   "Write FSM tests for EventBuilder covering: (1) ENTRY emitted on first
 #    sighting, (2) ZONE_ENTER/ZONE_EXIT on zone transitions, (3) DWELL
 #    emitted with correct duration on zone exit, (4) DWELL suppressed when
@@ -6,11 +6,13 @@
 #    (6) EXIT emitted via timeout, (7) flush() closes still-open tracks,
 #    (8) deterministic event_ids."
 #
-# CHANGES MADE:
-#   - Used SyntheticBackend to keep the test author and reviewer working
-#     in the same vocabulary as the runtime.
-#   - Asserted *counts* and *order* of event types — not exact event_ids,
-#     except where determinism is the property under test.
+# CHANGES MADE (Batch 5):
+#   - Migrated test coordinates from the old `STORE_DEMO_001` 3-zone layout
+#     to the real Brigade Road 8-zone layout (now the default `demo_layout`).
+#   - Used named anchor constants (ENTRY_PT / FOH_PT / BILLING_PT) so anyone
+#     reading the test can see WHICH zone we're moving into.
+#   - Asserted Brigade zone IDs (Z_ENTRY / Z_FOH / Z_BILLING) instead of the
+#     stale Z_AISLE id from the old layout.
 
 from __future__ import annotations
 
@@ -31,16 +33,18 @@ from pipeline.synthetic_backend import (
 
 START = datetime(2026, 6, 1, 10, 0, 0, tzinfo=timezone.utc)
 
+# Brigade Road anchors (foot-points). Match `pipeline.scenarios.brigade`.
+ENTRY_PT = (90.0, 540.0)
+FOH_PT = (700.0, 540.0)
+BILLING_PT = (1700.0, 450.0)
+
 
 def _make_builder(min_dwell_s: float = 2.0, track_timeout_s: float = 5.0) -> EventBuilder:
     return EventBuilder(
-        store_id="STORE_DEMO_001",
+        store_id="ST1008",
         layout=demo_layout(),
         config=EventBuilderConfig(min_dwell_s=min_dwell_s, track_timeout_s=track_timeout_s),
     )
-
-
-# ── Direct frame-driven tests ────────────────────────────────────────
 
 
 def _frame(i: int, seconds: float, dets: tuple[Detection, ...]) -> DetectorFrame:
@@ -56,9 +60,12 @@ def _foot(x: float, y: float, *, w: float = 60.0, h: float = 160.0) -> tuple[flo
     return (x - w / 2, y - h, x + w / 2, y)
 
 
+# ── Direct frame-driven tests ────────────────────────────────────────
+
+
 def test_entry_emitted_on_first_sighting() -> None:
     builder = _make_builder()
-    f = _frame(0, 0.0, (Detection(track_id="T1", bbox=_foot(200, 1020), confidence=0.9),))
+    f = _frame(0, 0.0, (Detection(track_id="T1", bbox=_foot(*ENTRY_PT), confidence=0.9),))
     events = list(builder.process_frame(f))
     types = [e.event_type for e in events]
     assert types[0] == EventType.ENTRY
@@ -68,31 +75,31 @@ def test_entry_emitted_on_first_sighting() -> None:
 
 def test_zone_transition_emits_exit_then_enter() -> None:
     builder = _make_builder(min_dwell_s=999)  # suppress DWELL noise
-    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(200, 1020), 0.9),))))
-    # Now move into AISLE
+    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*ENTRY_PT), 0.9),))))
+    # Now move into Z_FOH
     out = list(
-        builder.process_frame(_frame(1, 1.0, (Detection("T1", _foot(700, 700), 0.9),)))
+        builder.process_frame(_frame(1, 1.0, (Detection("T1", _foot(*FOH_PT), 0.9),)))
     )
     types = [e.event_type for e in out]
     assert types == [EventType.ZONE_EXIT, EventType.ZONE_ENTER]
     assert out[0].zone_id == "Z_ENTRY"
-    assert out[1].zone_id == "Z_AISLE"
+    assert out[1].zone_id == "Z_FOH"
 
 
 def test_dwell_emitted_with_correct_duration() -> None:
     builder = _make_builder(min_dwell_s=2.0)
-    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(700, 700), 0.9),))))  # AISLE
-    out = list(builder.process_frame(_frame(1, 5.0, (Detection("T1", _foot(200, 1020), 0.9),))))  # ENTRY
+    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*FOH_PT), 0.9),))))    # FOH
+    out = list(builder.process_frame(_frame(1, 5.0, (Detection("T1", _foot(*ENTRY_PT), 0.9),))))  # ENTRY
     dwells = [e for e in out if e.event_type == EventType.DWELL]
     assert len(dwells) == 1
     assert dwells[0].duration_s == pytest.approx(5.0, abs=0.001)
-    assert dwells[0].zone_id == "Z_AISLE"
+    assert dwells[0].zone_id == "Z_FOH"
 
 
 def test_short_dwell_suppressed() -> None:
     builder = _make_builder(min_dwell_s=2.0)
-    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(700, 700), 0.9),))))
-    out = list(builder.process_frame(_frame(1, 0.5, (Detection("T1", _foot(200, 1020), 0.9),))))
+    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*FOH_PT), 0.9),))))
+    out = list(builder.process_frame(_frame(1, 0.5, (Detection("T1", _foot(*ENTRY_PT), 0.9),))))
     dwells = [e for e in out if e.event_type == EventType.DWELL]
     assert dwells == []
 
@@ -100,12 +107,12 @@ def test_short_dwell_suppressed() -> None:
 def test_billing_zone_emits_join_and_abandon() -> None:
     builder = _make_builder(min_dwell_s=999)
     # Frame 0 — straight into Z_BILLING
-    out0 = list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(1700, 250), 0.9),))))
+    out0 = list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*BILLING_PT), 0.9),))))
     types0 = [e.event_type for e in out0]
     assert EventType.BILLING_QUEUE_JOIN in types0
 
     # Move out of billing
-    out1 = list(builder.process_frame(_frame(1, 4.0, (Detection("T1", _foot(700, 700), 0.9),))))
+    out1 = list(builder.process_frame(_frame(1, 4.0, (Detection("T1", _foot(*FOH_PT), 0.9),))))
     types1 = [e.event_type for e in out1]
     assert EventType.BILLING_QUEUE_ABANDON in types1
     abandon = next(e for e in out1 if e.event_type == EventType.BILLING_QUEUE_ABANDON)
@@ -114,7 +121,7 @@ def test_billing_zone_emits_join_and_abandon() -> None:
 
 def test_exit_via_timeout() -> None:
     builder = _make_builder(track_timeout_s=2.0)
-    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(700, 700), 0.9),))))
+    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*FOH_PT), 0.9),))))
     # No detections for >2s → next frame triggers timeout
     out = list(builder.process_frame(_frame(1, 5.0, ())))
     types = [e.event_type for e in out]
@@ -123,7 +130,7 @@ def test_exit_via_timeout() -> None:
 
 def test_flush_closes_open_tracks() -> None:
     builder = _make_builder()
-    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(700, 700), 0.9),))))
+    list(builder.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*FOH_PT), 0.9),))))
     flushed = list(builder.flush(at=START + timedelta(seconds=10)))
     types = [e.event_type for e in flushed]
     assert EventType.EXIT in types
@@ -135,9 +142,9 @@ def test_deterministic_event_ids() -> None:
     cfg = EventBuilderConfig(min_dwell_s=2.0)
     runs = []
     for _ in range(2):
-        b = EventBuilder(store_id="STORE_DEMO_001", layout=layout, config=cfg)
+        b = EventBuilder(store_id="ST1008", layout=layout, config=cfg)
         ev = list(
-            b.process_frame(_frame(0, 0.0, (Detection("T1", _foot(700, 700), 0.9),)))
+            b.process_frame(_frame(0, 0.0, (Detection("T1", _foot(*FOH_PT), 0.9),)))
         )
         runs.append([e.event_id for e in ev])
     assert runs[0] == runs[1]
@@ -154,16 +161,17 @@ def test_full_synthetic_run_demo_scenario() -> None:
     backend = SyntheticBackend(scenarios=[demo_scenario(start=START)])
 
     events = list(builder.process_stream(backend.frames()))
-    events.extend(builder.flush(at=START + timedelta(seconds=60)))
+    events.extend(builder.flush(at=START + timedelta(seconds=120)))
 
-    # Three visitors → at least three ENTRYs and three EXITs.
+    # Brigade scenario has 8 visitors (1 buyer, 2 reentry tracks, 3 group, 1 abandoner, 1 staff)
+    # → at least 6 distinct ENTRY events (REENTRY counts separately).
     type_counts: dict[EventType, int] = {}
     for e in events:
         type_counts[e.event_type] = type_counts.get(e.event_type, 0) + 1
-    assert type_counts.get(EventType.ENTRY, 0) >= 3
-    assert type_counts.get(EventType.EXIT, 0) >= 3
+    assert type_counts.get(EventType.ENTRY, 0) >= 5
+    assert type_counts.get(EventType.EXIT, 0) >= 5
 
-    # At least one billing-queue join (V-001 + V-002).
+    # At least one billing-queue join (buyer reaches billing).
     assert type_counts.get(EventType.BILLING_QUEUE_JOIN, 0) >= 1
 
     # All event_ids unique — pipeline output is dedup-safe.
