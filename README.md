@@ -12,17 +12,24 @@ North-star metric: **offline store conversion rate**.
 
 ---
 
-## Quick Start (5 commands)
+## Quick Start (no Docker, no Postgres — uses SQLite)
 
-```bash
-git clone <repo-url> apex_retail
-cd apex_retail
-cp .env.example .env
-docker compose up --build -d
+```powershell
+cd "C:\path\to\Apex_Retail"
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+copy .env.example .env
+alembic upgrade head                 # creates data/apex.db
+uvicorn app.main:app --reload
+```
+
+Then:
+
+```powershell
 curl http://localhost:8000/health
 ```
 
-Expected `/health` response:
+Expected:
 
 ```json
 {
@@ -30,11 +37,25 @@ Expected `/health` response:
   "service": "apex-retail-store-intelligence",
   "version": "0.1.0",
   "environment": "local",
-  "timestamp": "2026-05-30T..."
+  "timestamp": "2026-...",
+  "dependencies": [{"name": "postgres", "healthy": true, "detail": null}]
 }
 ```
 
 OpenAPI docs: <http://localhost:8000/docs>
+
+> Note: `dependencies[].name` is `"postgres"` for historical reasons — when
+> the SQLite branch is active, the ping still runs against whatever
+> `DB_DRIVER` points at. Cosmetic; will be cleaned up in Batch 7.
+
+---
+
+## Acceptance-gate path (Docker — for reviewers)
+
+```bash
+docker compose up --build -d
+curl http://localhost:8000/health
+```
 
 ---
 

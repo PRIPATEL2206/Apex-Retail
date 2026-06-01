@@ -61,12 +61,18 @@ class EventRepository:
 
         now = datetime.now(timezone.utc)
         to_insert: list[EventModel] = []
+        # Track event_ids we've already queued in THIS batch so an intra-batch
+        # duplicate (same event_id appearing twice in one payload) collapses
+        # to "first wins, rest are duplicates" — matches the producer-honest
+        # semantics of duplicate detection across batches.
+        seen_in_batch: set[str] = set()
 
         for ev in events:
-            if ev.event_id in existing_ids:
+            if ev.event_id in existing_ids or ev.event_id in seen_in_batch:
                 outcomes.append(IngestOutcome(ev.event_id, "duplicate"))
                 continue
             to_insert.append(_to_model(ev, received_at=now))
+            seen_in_batch.add(ev.event_id)
             outcomes.append(IngestOutcome(ev.event_id, "accepted"))
 
         if to_insert:

@@ -49,6 +49,28 @@ def _envelope(code: str, message: str, details: dict[str, Any] | None = None) ->
     }
 
 
+def _sanitise_pydantic_error(err: dict[str, Any]) -> dict[str, Any]:
+    """Make a Pydantic v2 error dict JSON-serialisable.
+
+    Pydantic v2 surfaces the original exception object in `ctx["error"]` for
+    custom validator failures (e.g. our UTC-tz `ValueError`). FastAPI's
+    JSONResponse uses Starlette's encoder which can't handle arbitrary
+    Python objects — so we stringify anything non-trivial in `ctx`.
+    """
+    out = {k: v for k, v in err.items() if k != "ctx"}
+    ctx = err.get("ctx")
+    if ctx:
+        safe_ctx: dict[str, Any] = {}
+        for k, v in ctx.items():
+            if isinstance(v, (str, int, float, bool)) or v is None:
+                safe_ctx[k] = v
+            else:
+                # Anything else (Exception instances, types, etc.) → its repr.
+                safe_ctx[k] = str(v)
+        out["ctx"] = safe_ctx
+    return out
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Attach handlers in priority order (most specific first)."""
 
@@ -62,13 +84,17 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
-        logger.info("request.validation_error", errors=exc.errors())
+        # Pydantic v2 places the original exception instance in `ctx['error']`
+        # for custom-validator failures — that's a Python object, not JSON.
+        # Strip / stringify those before serialising.
+        sanitised = [_sanitise_pydantic_error(e) for e in exc.errors()]
+        logger.info("request.validation_error", errors=sanitised)
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content=_envelope(
                 "VALIDATION_ERROR",
                 "Request payload failed validation.",
-                {"errors": exc.errors()},
+                {"errors": sanitised},
             ),
         )
 

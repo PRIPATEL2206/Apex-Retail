@@ -164,9 +164,11 @@ def test_empty_events_rejected(client: TestClient) -> None:
 
 def test_batch_over_cap_returns_413(client: TestClient, monkeypatch) -> None:
     # Lower the cap for a deterministic test rather than POSTing 501 events.
-    from app.core.config import Settings, get_settings
+    # Pydantic-settings reads from env on Settings(); patching the env var +
+    # clearing the lru_cache is the supported way to override at runtime.
+    from app.core.config import get_settings
 
-    monkeypatch.setattr(Settings, "event_ingest_batch_max", 3, raising=False)
+    monkeypatch.setenv("EVENT_INGEST_BATCH_MAX", "3")
     get_settings.cache_clear()
 
     payload = {"events": [_event(f"e-{i}") for i in range(4)]}
