@@ -1,5 +1,5 @@
 # ─── Apex Retail · gitignore ────────────────────────────────────────
-
+provided_context
 # Secrets / env
 .env
 .env.*

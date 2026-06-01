@@ -2,7 +2,7 @@
 
 > Living document. Filled out incrementally each batch. Final form ships in Batch 8.
 
-## Architecture (current state — Batch 3)
+## Architecture (current state — Batch 4)
 
 Clean Architecture, four layers — each with concrete files now:
 
@@ -20,6 +20,14 @@ Infrastructure→  app/infra/db.py            SQLAlchemy engine + session factor
                  app/infra/repositories/    EventRepository, POSRepository, StoreLayoutRepository
                  app/infra/loaders/         pos_loader.py, layout_loader.py
                  migrations/                Alembic baseline (0001_initial)
+
+Pipeline      →  pipeline/detector.py       DetectorBackend protocol + Detection / DetectorFrame
+                 pipeline/event_builder.py  Per-track FSM → Events
+                 pipeline/synthetic_backend.py  Scripted visitors (demo / tests)
+                 pipeline/yolo_backend.py   YOLOv8 + ByteTrack (lazy imports)
+                 pipeline/emitter.py        DryRunEmitter / HttpEmitter (with retry)
+                 pipeline/run.py            CLI: python -m pipeline.run --detector ...
+                 pipeline/demo_layout.py    Built-in 3-zone layout
 ```
 
 Cross-cutting:
@@ -55,9 +63,9 @@ timestamps — fine for unit tests; Postgres preserves it in prod.
 
 ## AI-Assisted Decisions
 
-_Expanded in Batches 4–8 as the interesting decisions land._
+_Expanded in Batches 5–8 as the interesting decisions land._
 
-1. **(Batch 4)** Detection model selection.
+1. **(Batch 4)** Detection model selection — see `CHOICES.md` Decision 1.
 2. **(Batch 5)** Re-ID strategy for REENTRY.
 3. **(Batch 7)** Anomaly detection windowing.
 

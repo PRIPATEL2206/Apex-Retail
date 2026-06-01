@@ -4,9 +4,60 @@
 
 ---
 
-## Decision 1 — Detection model
+## Decision 1 — Detection model & tracker (YOLOv8n + ByteTrack, with a synthetic fallback backend)
 
-_To be filled in Batch 4._
+**Context.** The brief requires a detection-and-tracking pipeline that runs on
+1080p15fps CCTV footage from 5 stores × 3 cameras × 20 minutes. The reviewer's
+acceptance gate runs on a generic Linux/macOS Docker host (no guaranteed GPU).
+The user's local dev machine is a Lilly-issued Windows laptop with no GPU,
+no challenge dataset on hand, and corporate-proxy constraints on outbound
+network. The detection pipeline must be **(a) accurate enough** to make the
+event-driven analytics meaningful, **(b) fast enough** to keep up with 15 fps
+on CPU during a live demo, **(c) testable without torch / video / weights**,
+and **(d) demoable when no real footage is available**.
+
+**Options considered.**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **YOLOv8n + ByteTrack (Ultralytics) — primary backend** ✅ | One pip install pulls model+tracker; ~6 MB weights auto-fetch; production-grade person detection on COCO; ByteTrack handles short occlusions; Ultralytics' API exposes track IDs cleanly via `model.track(stream=True, persist=True, tracker='bytetrack.yaml')` | Pulls torch (~200 MB) — heavy on a corporate-proxy laptop; CPU inference ~5–10 fps on a typical i7 → marginal for live 15 fps |
+| YOLOv8s + ByteTrack | ~2 mAP better than n | ~3× slower on CPU — kills live demo on laptops |
+| YOLOv8n + DeepSORT (separate) | More configurable Re-ID | Extra wiring; ByteTrack matches DeepSORT quality on this use-case (people in retail) and is built-in |
+| RT-DETR / YOLOv9 / YOLO-World | Newer, sometimes more accurate | Larger weights, less battle-tested for tracking, heavier API surface |
+| **`SyntheticBackend` — companion backend, not a replacement** ✅ | Deterministic events for tests / demo; zero deps; can demo a perfectly-scripted "buyer / abandoner / browser" scenario without any video | Doesn't actually detect anything — only useful where ground-truth scenarios suffice (tests, demo) |
+
+**Decision.** Two backends behind a single `DetectorBackend` protocol:
+
+1. **`YoloBackend`** (production) — Ultralytics YOLOv8n + ByteTrack, lazy-imported
+   so `pytest` and the synthetic-only demo path never load torch / cv2. Defaults
+   chosen with the brief's hardware budget in mind: `yolov8n.pt`, `conf=0.4`,
+   `iou=0.5`, person class only, `tracker=bytetrack.yaml`, CPU device.
+2. **`SyntheticBackend`** (demo / test) — produces declarative scenarios with
+   linear-interpolated waypoints. The pre-baked `demo_scenario` walks three
+   distinct visitor archetypes (buyer, abandoner, browser) through the demo
+   layout so every event type fires at least once during the demo.
+
+The CLI exposes `--detector synthetic|yolo`. Tests use `synthetic` (or the
+mocked YOLO test in `test_yolo_backend.py`) so the pipeline test surface
+runs in <1 second on a vanilla `.venv` with no extra installs.
+
+**Consequences.**
+
+* **Test isolation.** Importing `pipeline.yolo_backend` does NOT import torch
+  or cv2. Both are imported at the first call to `frames()`, with friendly
+  `RuntimeError`s if they're missing — the user sees "run `pip install -r
+  requirements-pipeline.txt`" instead of an opaque `ImportError`.
+* **Two requirements files.** `requirements.txt` stays light enough for the
+  reviewer's CI; `requirements-pipeline.txt` adds the heavy CV stack.
+* **Demo never blocks on dataset availability.** `python -m pipeline.run
+  --detector synthetic --dry-run` emits a complete event stream (ENTRY →
+  ZONE_ENTER/EXIT → DWELL → BILLING_QUEUE_JOIN/ABANDON → EXIT) that the API,
+  analytics endpoints, and live dashboard can consume end-to-end.
+* **Real footage is a one-line swap** — `--detector yolo --video path/to.mp4`
+  is the only CLI change needed when the dataset arrives.
+* **Confidence is preserved**, never silently dropped. Detections below
+  `conf=0.4` are filtered at the Ultralytics layer (efficiency); everything
+  above flows through with its real confidence written into each event.
 
 ---
 
