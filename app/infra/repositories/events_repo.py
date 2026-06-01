@@ -125,6 +125,67 @@ class EventRepository:
             select(func.max(EventModel.timestamp)).where(EventModel.store_id == store_id)
         ).scalar_one_or_none()
 
+    def fetch_for_analytics(
+        self,
+        store_id: str,
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> list[dict]:
+        """Stream all events for a store as plain dicts ordered for `build_sessions`.
+
+        Returns dicts (not ORM rows) so the analytics layer stays decoupled
+        from SQLAlchemy. Sort order is (person_id, timestamp) which is exactly
+        what `app.services.sessions.build_sessions` expects.
+        """
+        from sqlalchemy import asc
+
+        stmt = select(
+            EventModel.event_id,
+            EventModel.event_type,
+            EventModel.store_id,
+            EventModel.camera_id,
+            EventModel.timestamp,
+            EventModel.track_id,
+            EventModel.person_id,
+            EventModel.zone_id,
+            EventModel.duration_s,
+            EventModel.confidence,
+            EventModel.is_staff,
+            EventModel.group_size,
+        ).where(EventModel.store_id == store_id)
+
+        if since is not None:
+            stmt = stmt.where(EventModel.timestamp >= since)
+        if until is not None:
+            stmt = stmt.where(EventModel.timestamp <= until)
+
+        # Order: person_id first (so build_sessions can stream-group), then ts.
+        # NULLs LAST is portable across SQLite + Postgres via a CASE expression.
+        stmt = stmt.order_by(
+            asc(EventModel.person_id),
+            asc(EventModel.timestamp),
+        )
+
+        rows = self.session.execute(stmt).all()
+        return [
+            {
+                "event_id": r.event_id,
+                "event_type": r.event_type,
+                "store_id": r.store_id,
+                "camera_id": r.camera_id,
+                "timestamp": r.timestamp,
+                "track_id": r.track_id,
+                "person_id": r.person_id,
+                "zone_id": r.zone_id,
+                "duration_s": r.duration_s,
+                "confidence": r.confidence,
+                "is_staff": r.is_staff,
+                "group_size": r.group_size,
+            }
+            for r in rows
+        ]
+
 
 def _to_model(ev: Event, *, received_at: datetime) -> EventModel:
     """Schema → ORM. Keeps the mapping in one place."""

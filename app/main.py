@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from app import __version__
 from app.api.routes_events import router as events_router
 from app.api.routes_health import router as health_router
+from app.api.routes_stores import router as stores_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
@@ -59,6 +60,7 @@ def create_app() -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(events_router)
+    app.include_router(stores_router)
 
     # Friendly root so a curl with no path doesn't 404.
     @app.get("/", include_in_schema=False)

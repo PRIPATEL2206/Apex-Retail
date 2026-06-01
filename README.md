@@ -146,10 +146,35 @@ sourced from `.env`. See [`.env.example`](.env.example) for every knob.
 | Check | Status | Notes |
 |---|---|---|
 | 1. `docker compose up` starts the API | ✅ | Batch 1 |
-| 2. README explains how to run detection pipeline | 🔜 | Batch 4 |
+| 2. README explains how to run detection pipeline | ✅ | Batch 4 — see Demo recipe below |
 | 3. `POST /events/ingest` accepts events | ✅ | Batch 3 — idempotent, batch-capped, 503 on DB-down |
-| 4. `GET /stores/.../metrics` returns valid JSON | 🔜 | Batch 6 |
+| 4. `GET /stores/.../metrics` returns valid JSON | ✅ | Batch 6 — also `/Metrics` capital alias |
 | 5. `DESIGN.md` & `CHOICES.md` >250 words each | ✅ | Filled across batches; finalised in Batch 8 |
+
+---
+
+## 90-second Demo Recipe (no Docker, no dataset)
+
+```powershell
+# Terminal 1 — start the API
+.venv\Scripts\Activate.ps1
+copy .env.example .env
+alembic upgrade head
+uvicorn app.main:app --reload
+
+# Terminal 2 — drive the synthetic Brigade Road scenario into the API
+python -m pipeline.run --detector synthetic --api-url http://localhost:8000
+
+# Terminal 2 — query the analytics endpoints
+curl http://localhost:8000/stores/ST1008/metrics
+curl http://localhost:8000/stores/ST1008/funnel
+curl http://localhost:8000/stores/ST1008/heatmap
+```
+
+The synthetic Brigade scenario walks 8 visitors (1 buyer / 2 re-entry tracks
+/ 3 group / 1 abandoner / 1 staff) through the 8-zone Brigade Road layout
+and exercises every event type — REENTRY, BILLING_QUEUE_JOIN/ABANDON, DWELL,
+group entries with `group_size`, and staff exclusion.
 
 ---
 

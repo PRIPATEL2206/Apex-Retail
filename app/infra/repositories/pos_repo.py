@@ -59,3 +59,34 @@ class POSRepository:
                 )
             ).scalar_one()
         )
+
+    def fetch_in_window(
+        self,
+        store_id: str,
+        since,
+        until,
+    ) -> list[dict]:
+        """Return POS transactions for a store within [since, until]."""
+        from sqlalchemy import asc
+
+        rows = self.session.execute(
+            select(
+                POSTransactionModel.txn_id,
+                POSTransactionModel.store_id,
+                POSTransactionModel.timestamp,
+                POSTransactionModel.basket_inr,
+            )
+            .where(POSTransactionModel.store_id == store_id)
+            .where(POSTransactionModel.timestamp >= since)
+            .where(POSTransactionModel.timestamp <= until)
+            .order_by(asc(POSTransactionModel.timestamp))
+        ).all()
+        return [
+            {
+                "txn_id": r.txn_id,
+                "store_id": r.store_id,
+                "timestamp": r.timestamp,
+                "basket_inr": float(r.basket_inr),
+            }
+            for r in rows
+        ]
