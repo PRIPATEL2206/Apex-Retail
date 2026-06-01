@@ -1,5 +1,6 @@
 # ─── Apex Retail · gitignore ────────────────────────────────────────
 provided_context
+CCTV Footage
 # Secrets / env
 .env
 .env.*
@@ -47,3 +48,4 @@ logs/
 
 # Docker volumes
 postgres_data/
+apex.db
