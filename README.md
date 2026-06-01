@@ -124,11 +124,11 @@ sourced from `.env`. See [`.env.example`](.env.example) for every knob.
 
 | Check | Status | Notes |
 |---|---|---|
-| 1. `docker compose up` starts the API | ✅ | This batch |
+| 1. `docker compose up` starts the API | ✅ | Batch 1 |
 | 2. README explains how to run detection pipeline | 🔜 | Batch 4 |
-| 3. `POST /events/ingest` accepts events | 🔜 | Batch 3 |
+| 3. `POST /events/ingest` accepts events | ✅ | Batch 3 — idempotent, batch-capped, 503 on DB-down |
 | 4. `GET /stores/.../metrics` returns valid JSON | 🔜 | Batch 6 |
-| 5. `DESIGN.md` & `CHOICES.md` >250 words each | 🔜 | Filled across batches; finalised in Batch 8 |
+| 5. `DESIGN.md` & `CHOICES.md` >250 words each | ✅ | Filled across batches; finalised in Batch 8 |
 
 ---
 

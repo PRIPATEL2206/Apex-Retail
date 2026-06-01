@@ -2,24 +2,24 @@
 
 > Living document. Filled out incrementally each batch. Final form ships in Batch 8.
 
-## Architecture (current state — Batch 2)
+## Architecture (current state — Batch 3)
 
 Clean Architecture, four layers — each with concrete files now:
 
 ```
-Presentation  →  app/api/                  GET /health
-                                           (event ingest in Batch 3)
+Presentation  →  app/api/routes_health.py   GET /health  (DB ping + status)
+                 app/api/routes_events.py   POST /events/ingest
 
-Application   →  app/services/             (populated from Batch 3)
+Application   →  app/services/ingestion.py  IngestionService
 
-Domain        →  app/domain/events.py      EventType enum, zone-bound rules
-                 app/domain/zones.py       Zone, StoreLayout, point-in-polygon
+Domain        →  app/domain/events.py       EventType enum, zone-bound rules
+                 app/domain/zones.py        Zone, StoreLayout, point-in-polygon
 
-Infrastructure→  app/infra/db.py           SQLAlchemy engine + session factory
-                 app/infra/models.py       ORM (events, pos_transactions, store_layouts)
-                 app/infra/repositories/   EventRepository, POSRepository, StoreLayoutRepository
-                 app/infra/loaders/        pos_loader.py, layout_loader.py
-                 migrations/               Alembic baseline (0001_initial)
+Infrastructure→  app/infra/db.py            SQLAlchemy engine + session factory
+                 app/infra/models.py        ORM (events, pos_transactions, store_layouts)
+                 app/infra/repositories/    EventRepository, POSRepository, StoreLayoutRepository
+                 app/infra/loaders/         pos_loader.py, layout_loader.py
+                 migrations/                Alembic baseline (0001_initial)
 ```
 
 Cross-cutting:
@@ -65,5 +65,27 @@ _Expanded in Batches 4–8 as the interesting decisions land._
 
 Every request emits one structured log line carrying `trace_id`, `endpoint`,
 `method`, `latency_ms`, `status_code` plus any contextvars bound by the
-handler (e.g. `store_id`, `event_count` in Batch 3). Exceptions are logged
-with full traceback server-side; clients receive only the structured envelope.
+handler. For ingest, this includes `event_count`, `accepted`, `duplicates`,
+and `rejected` — one log line tells you everything about what landed.
+Exceptions are logged with full traceback server-side; clients receive only
+the structured envelope.
+
+## Ingest contract
+
+```
+POST /events/ingest
+{
+  "events": [<Event>, ...]                 // 1..EVENT_INGEST_BATCH_MAX
+}
+
+→ 202 Accepted
+{
+  "accepted": int, "duplicates": int, "rejected": int,
+  "results": [{"event_id": "...", "status": "accepted|duplicate|rejected", "reason": null|str}]
+}
+
+→ 413 BATCH_TOO_LARGE         (batch size > cap)
+→ 422 VALIDATION_ERROR        (any event fails Pydantic schema)
+→ 503 DEPENDENCY_UNAVAILABLE  (DB unreachable; retry the same batch — ingest is idempotent)
+→ 500 INTERNAL_ERROR          (unexpected; sanitised — never leaks stack)
+```

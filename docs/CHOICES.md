@@ -48,6 +48,51 @@ schema-breaking change.
 
 ---
 
-## Decision 3 — One API architecture choice
+## Decision 3 — Idempotency at the API layer (not the DB layer alone)
 
-_To be filled in Batch 3 or Batch 6._
+**Context.** The detection pipeline emits events over HTTP. CCTV and edge boxes
+are unreliable: a network blip mid-batch can leave the producer unsure whether
+its last `POST /events/ingest` actually landed. The natural mitigation is for
+producers to retry — but retries must NEVER produce duplicate rows in the
+analytics store, because every metric (conversion rate, dwell time, queue
+depth) is a count over events.
+
+**Options considered.**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Idempotency split: validate + dedup at API layer; UNIQUE constraint as a DB safety net** ✅ | Producer gets per-event feedback (`accepted` vs `duplicate`); race-safe under concurrent producers; portable across SQLite + Postgres; observable (counters in the access log) | Two layers of dedup logic to maintain |
+| **DB-only**: rely on `INSERT ... ON CONFLICT DO NOTHING` | Simplest code | Postgres-specific (loses test portability with SQLite); producer can't tell duplicates from accepted writes — every retry returns "all OK" even if the original payload was different |
+| **Idempotency-Key header** (Stripe-style) | Industry-standard; client controls retry semantics | Heavier — adds an idempotency-keys table, TTLs, replay-payload comparison; overkill given that `event_id` is already a globally-unique natural key |
+| **No idempotency, fix duplicates in analytics with `DISTINCT`** | Trivial ingest path | Every analytics query slows down; metric correctness depends on remembering to dedup everywhere — hostile to onboarding |
+
+**Decision.** **Idempotency at the API/repository layer**, with the UNIQUE constraint
+as a race-safety net. Concretely:
+
+1. The repository pre-fetches `event_id`s already in the DB and classifies each
+   incoming event as `accepted` or `duplicate` *before* the insert.
+2. The remaining "new" rows are inserted in one flush. If two concurrent
+   producers race the same `event_id`, the UNIQUE constraint blocks the
+   loser; the repo catches the `IntegrityError`, re-runs the existence check,
+   and re-classifies the affected rows as `duplicate`. No data loss; no
+   duplicates; the API still returns honest per-event statuses.
+3. Intra-batch duplicates (same `event_id` twice in the same payload) collapse
+   to "first wins, rest are duplicates" — proven by `test_intra_batch_duplicate_event_ids`.
+
+**Consequences.**
+
+* **Honest feedback to producers.** Per-event `status` lets the pipeline
+  reconcile "did my last batch reach the API?" without re-emitting rows.
+* **Graceful degradation.** When the DB is unreachable, the service raises
+  `DependencyUnavailableError`, the route returns **503** with code
+  `DEPENDENCY_UNAVAILABLE`, and the response body explicitly tells the
+  producer to retry (the operation is idempotent). No partial writes.
+* **Portability.** The same code runs against SQLite (in tests) and
+  Postgres (in prod) without dialect-specific SQL.
+* **Observability.** `event_count`, `accepted`, `duplicates`, and `rejected`
+  are bound to the request's structlog contextvars — they appear in the
+  trailing `request.completed` access log line alongside `trace_id`,
+  `endpoint`, and `latency_ms`. One log line per request, fully reconcilable.
+* **Cap.** Batch size is capped at `EVENT_INGEST_BATCH_MAX` (default 500);
+  exceeding it returns **413** with code `BATCH_TOO_LARGE` and the actual /
+  allowed counts in `details` so callers can adapt without guessing.

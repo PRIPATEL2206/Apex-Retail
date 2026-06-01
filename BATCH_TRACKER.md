@@ -13,8 +13,8 @@
 | # | Batch | Scope | Status |
 |---|-------|-------|--------|
 | 1 | Project Foundation | Skeleton, config, structured logging, `/health`, docker-compose, smoke tests | ✅ Completed |
-| 2 | Event Schema & Data Layer | Pydantic v2 event schema, SQLAlchemy models, Alembic migration, repositories, POS + layout loaders | ✅ **Completed** |
-| 3 | Ingestion API + Idempotency | `POST /events/ingest`, dedup on `event_id`, partial-success errors, structured access logs, graceful 503 | ⬜ Pending |
+| 2 | Event Schema & Data Layer | Pydantic v2 event schema, SQLAlchemy models, Alembic migration, repositories, POS + layout loaders | ✅ Completed |
+| 3 | Ingestion API + Idempotency | `POST /events/ingest`, dedup on `event_id`, partial-success errors, structured access logs, graceful 503 | ✅ **Completed** |
 | 4 | Detection Pipeline — Core | YOLOv8 + ByteTrack, frame→timestamp, zone mapping, ENTRY/EXIT/ZONE_*/DWELL emission | ⬜ Pending |
 | 5 | Detection Pipeline — Intelligence | Re-ID for REENTRY, staff classifier, group entry, queue logic, cross-camera dedup | ⬜ Pending |
 | 6 | Intelligence Endpoints | `/metrics`, `/funnel`, `/heatmap` + POS correlation (5-min window) | ⬜ Pending |
@@ -25,102 +25,82 @@
 
 ### Current Batch
 
-**Batch 2 · Event Schema & Data Layer — ✅ Completed**
+**Batch 3 · Ingestion API + Idempotency — ✅ Completed**
 
 #### Deliverables
 
-**Domain layer (pure, no I/O):**
-- `app/domain/events.py` — `EventType` closed enum + `ZONE_BOUND_EVENTS` /
-  `ZONE_FORBIDDEN_EVENTS` / `DURATION_EVENTS` invariants.
-- `app/domain/zones.py` — `Zone` / `StoreLayout` dataclasses with point-in-polygon math.
-
-**Schemas:**
-- `app/schemas/events.py` — Pydantic v2 `Event` with type-conditional validators
-  (zone required/forbidden, duration required for DWELL/BILLING_*, bbox shape,
-  UTC enforcement, `extra="allow"` for forward compatibility), plus
-  `EventBatchIngestRequest` / `EventBatchIngestResponse` ready for Batch 3.
-- `app/schemas/pos.py` — `POSTransaction` with `Decimal` amounts and tz fixup.
-
-**Infrastructure:**
-- `app/infra/db.py` — sync SQLAlchemy engine, session factory, `session_scope()`,
-  `ping()` (for `/health`), `reset_engine_for_tests()`.
-- `app/infra/models.py` — ORM models (events, pos_transactions, store_layouts)
-  with the indexes analytics endpoints will need in Batch 6.
-- `app/infra/repositories/events_repo.py` — idempotent `insert_many` with
-  per-event outcomes and a race-safe duplicate path.
-- `app/infra/repositories/pos_repo.py` — composite-key (`store_id`, `txn_id`) upsert.
-- `app/infra/repositories/layout_repo.py` — JSON-blob per store.
-- `app/infra/loaders/pos_loader.py` — header-alias-tolerant CSV → `POSTransaction`.
-- `app/infra/loaders/layout_loader.py` — `store_layout.json` → `StoreLayout`.
-
-**Migrations:**
-- `alembic.ini`, `migrations/env.py`, `migrations/script.py.mako`, and the
-  baseline migration `migrations/versions/0001_initial.py`. Alembic runs at
-  container startup via `docker/entrypoint.sh`.
-
 **API:**
-- `/health` upgraded with a `dependencies` array carrying the postgres ping
-  outcome — degrades gracefully (`status: degraded`) when DB is unreachable.
+- `app/api/routes_events.py` — `POST /events/ingest` returning 202 with a
+  per-event results array. Maps `BatchTooLargeError` → 413, schema errors → 422,
+  `DependencyUnavailableError` → 503, anything else → sanitised 500.
 
-**CLIs:**
-- `python -m scripts.load_pos` — loads `data/pos_transactions.csv` (idempotent).
-- `python -m scripts.load_layout` — loads `data/store_layout.json`.
+**Application service:**
+- `app/services/ingestion.py` — `IngestionService.ingest()`. Owns the DB
+  transaction boundary, translates `OperationalError` → `DependencyUnavailableError`,
+  binds `event_count`/`accepted`/`duplicates`/`rejected` to the request log
+  contextvars so the trailing `request.completed` line is fully reconcilable.
 
-**Tests (new in this batch):**
-- `tests/test_event_schema.py` — closed enum, UTC enforcement, zone/duration
-  rules, bbox shape, confidence range, JSON round-trip, extra-field preservation.
-- `tests/test_events_repo.py` — happy path, idempotency, mixed batches,
-  optional-field persistence, latest-timestamp.
-- `tests/test_loaders.py` — POS canonical + alias headers, missing column,
-  bad timestamp; layout polygon validation.
-- `tests/test_sample_events.py` — every line of `data/sample_events.jsonl`
-  validates (skips cleanly when dataset isn't provisioned).
-- `tests/test_migrations.py` — Alembic head matches `Base.metadata` (drift detector).
-- `tests/test_health.py` — extended for the new `dependencies` field.
+**Wiring:**
+- `app/main.py` — events router registered alongside health.
+- `docs/DESIGN.md` — added the ingest contract section.
+
+**Tests (12 new):**
+- `tests/test_ingest_route.py`
+  - happy path (3 events → 202, accepted=3, DB rowcount = 3)
+  - re-ingest is idempotent (2nd POST → all duplicate, rowcount unchanged)
+  - mixed batch (2 dups + 2 new → exact per-event statuses)
+  - intra-batch duplicate `event_id` (1 accepted, 1 duplicate)
+  - schema violation → 422 + `VALIDATION_ERROR` envelope, no stack leak
+  - naive timestamp rejected at the route
+  - unknown event type rejected
+  - empty events list rejected (`min_length=1`)
+  - batch-over-cap → 413 + `BATCH_TOO_LARGE` envelope (cap monkeypatched to 3)
+  - DB-down → 503 + `DEPENDENCY_UNAVAILABLE` envelope (session_scope monkeypatched)
+  - batch at cap succeeds (200 events, capped for test speed)
+  - rich event (DWELL with zone/duration/track_id/is_staff/bbox) round-trips through DB
 
 **Docs:**
-- `docs/DESIGN.md` — current architecture, table layout, idempotency strategy.
-- `docs/CHOICES.md` — Decision 2 written up.
+- `docs/CHOICES.md` — Decision 3 written (idempotency at API layer + DB safety net).
 
 ---
 
 ### Notes & Decisions
 
-**B2.1** **One denormalised events table** with a closed `event_type` enum (full
-rationale in `CHOICES.md` · Decision 2). Idempotency is one UNIQUE constraint;
-forward-compat lives in a `payload` JSON column.
+**B3.1** **HTTP 202 (not 201)** for partial-successful batches. The response
+body's per-event `results` array is the source of truth, not the status code.
 
-**B2.2** **UTC enforcement.** Pydantic rejects naïve timestamps. Pipeline producers
-must emit ISO-8601 with offset (`Z` or `+00:00`). The brief explicitly penalises
-silent data fixups, so we surface, never coerce.
+**B3.2** **Two-layer idempotency.** App-layer dedup gives producers honest
+per-event feedback; the DB UNIQUE constraint catches concurrent-producer
+races. Full rationale in `CHOICES.md` Decision 3.
 
-**B2.3** **Race-safe idempotency without ON CONFLICT.** Pre-fetch existing IDs +
-UNIQUE constraint catches concurrent producers. Portable to SQLite (used in
-tests) and Postgres (prod).
+**B3.3** **`DependencyUnavailableError` is the only 503 path.** Any other
+DB error → sanitised 500 (we don't tell clients to retry on a state we
+don't understand).
 
-**B2.4** **`pool_pre_ping=True`** on the engine — survives Postgres restarts
-without restarting the API.
+**B3.4** **Service binds contextvars; route binds `event_count` early.**
+That way the access log is informative even if the route returns early
+(413 / 422) before the service runs.
 
-**B2.5** **Migrations on container start** via `docker/entrypoint.sh` so a
-fresh `docker compose up` is self-contained. Acceptance gate stays green.
+**B3.5** **Batch cap enforced at the route, not the schema.** Pydantic
+`max_length` would emit a 422; the brief expects "batch too large" semantics
+to be distinguishable from "your event is malformed", so we use a 413 with a
+dedicated error code and the actual/allowed counts in `details`.
 
-**B2.6** **Loader robustness.** POS CSV accepts a few header aliases
-(`amount`/`total` for `basket_inr`, `time` for `timestamp`). Anything else
-fails loud — no silent column dropping.
-
-**B2.7** **Migration-vs-ORM conformance test** (`test_migrations.py`) catches
-the most common project-rot pattern: a model field added without a matching
-migration. Runs in CI.
+**B3.6** **No FastAPI `Depends`-based DI for the service yet.** Plain
+construction (`IngestionService()`) keeps the test surface tiny. We'll
+introduce DI in Batch 6 when there are 3+ services and stub-able behaviour
+to swap in tests.
 
 ---
 
 ### Open Items / Risks Carried Into Next Batch
 
-- **Verify** corporate proxy doesn't block `pip install` of `psycopg[binary]`
-  and `alembic` (they're pure-wheel; should be fine).
-- **Dataset (`data/sample_events.jsonl`) not yet present** — `test_sample_events`
-  will skip cleanly until it is.
-- **Postgres in docker-compose** — first `docker compose up` has to pull the
-  postgres:16-alpine image (~10 MB). On a Lilly proxy that may need allowlisting.
-- Batch 3 will wire the ingest route on top of `EventRepository.insert_many`
-  and add the response envelope already declared in `schemas/events.py`.
+- **Verify** that `pytest -v` is **green end-to-end** on your venv before we
+  start Batch 4 (~ 39 tests across 8 files).
+- The brief's "rejected" status is reserved for cases where the schema passed
+  but a downstream rule failed (e.g. unknown store). For now, schema failure
+  emits 422 (whole batch) — we don't currently emit per-event "rejected"
+  outcomes. We'll revisit if Batch 6 surfaces the need.
+- Detection pipeline (Batch 4) needs the dataset (`data/clips/`,
+  `data/store_layout.json`). If it's not on disk yet, we'll generate
+  events from `sample_events.jsonl` to keep the pipeline end-to-end testable.
