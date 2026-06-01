@@ -2,26 +2,28 @@
 
 > Living document. Filled out incrementally each batch. Final form ships in Batch 8.
 
-## Architecture (current state — Batch 6)
+## Architecture (current state — Batch 7)
 
 Clean Architecture, four layers — each with concrete files now:
 
 ```
-Presentation  →  app/api/routes_health.py   GET /health  (DB ping + status)
+Presentation  →  app/api/routes_health.py   GET /health  (DB ping + per-store stale-feed)
                  app/api/routes_events.py   POST /events/ingest
-                 app/api/routes_stores.py   GET /stores/{id}/{metrics,funnel,heatmap}
-                                            GET /stores/{id}/Metrics  (capital alias)
+                 app/api/routes_stores.py   GET /stores/{id}/{metrics,Metrics,funnel,heatmap,anomalies}
 
 Application   →  app/services/ingestion.py        IngestionService
                  app/services/sessions.py         build_sessions
-                 app/services/pos_correlation.py  correlate_purchases (±5min window)
+                 app/services/pos_correlation.py  correlate_purchases (consume-once, ±5min)
                  app/services/metrics.py          compute_store_metrics
                  app/services/funnel.py           compute_funnel (4 stages)
                  app/services/heatmap.py          compute_heatmap (per-zone)
                  app/services/analytics.py        AnalyticsService (orchestration)
+                 app/services/anomaly_rules.py    detect_queue_spike / conversion_drop / dead_zone
+                 app/services/anomalies.py        AnomalyService (orchestration)
 
 Domain        →  app/domain/events.py       EventType enum, zone-bound rules
                  app/domain/zones.py        Zone, StoreLayout, point-in-polygon
+                 app/domain/anomaly.py      Anomaly + Severity + AnomalyType
 
 Infrastructure→  app/infra/db.py            SQLAlchemy engine + session factory
                  app/infra/models.py        ORM (events, pos_transactions, store_layouts)
@@ -79,7 +81,46 @@ _Expanded in Batches 6–8 as the interesting decisions land._
 
 1. **(Batch 4)** Detection model selection — see `CHOICES.md` Decision 1.
 2. **(Batch 5)** Re-ID, staff exclusion, group entry — see `CHOICES.md` Decision 4.
-3. **(Batch 7)** Anomaly detection windowing.
+3. **(Batch 7)** Anomaly detection windowing — see `CHOICES.md` Decision 5.
+
+## Anomaly contract (Batch 7)
+
+```
+GET /stores/{store_id}/anomalies   [?since=...&until=...]
+   → 200 {
+       store_id, window_start, window_end, count,
+       anomalies: [{
+         type: "queue_spike" | "conversion_drop" | "dead_zone",
+         severity: "info" | "warn" | "critical",
+         message: str, suggested_action: str,
+         detected_at, window_start, window_end, details: {...}
+       }]
+     }
+```
+
+Anomalies are sorted **critical → warn → info**, then by detection time.
+Empty result is the common case (the store is fine) — the route returns
+200 with `count: 0` rather than 404, matching our pro-200-with-zeros stance.
+
+## Health contract (Batch 7)
+
+```
+GET /health
+   → 200 {
+       status: "ok" | "degraded" | "down",
+       service, version, environment, timestamp,
+       dependencies: [{name, healthy, detail}],
+       stores: [{store_id, last_event_at, lag_seconds, stale, status}]
+     }
+```
+
+`status: degraded` on either:
+  * postgres ping failed, OR
+  * any store has `stale = true` (lag > `STALE_FEED_THRESHOLD_MINUTES`).
+
+`status: down` is reserved for catastrophic state (currently never set —
+the API returning 200 means it's running; a fully-down service produces
+non-2xx HTTP, not a 200 with `status:down`).
 
 ## Observability
 

@@ -25,6 +25,8 @@ import structlog
 from fastapi import APIRouter, Depends, Query, status
 
 from app.schemas.analytics import (
+    AnomaliesListResponse,
+    AnomalyResponse,
     FunnelResponse,
     FunnelStageResponse,
     HeatmapResponse,
@@ -32,6 +34,7 @@ from app.schemas.analytics import (
     ZoneHeatResponse,
 )
 from app.services.analytics import AnalyticsService
+from app.services.anomalies import AnomalyService
 from app.services.funnel import FunnelReport
 from app.services.heatmap import HeatmapReport
 from app.services.metrics import StoreMetrics
@@ -195,3 +198,58 @@ async def get_heatmap(
     structlog.contextvars.bind_contextvars(store_id=store_id)
     h = svc.heatmap(store_id, since=window.since, until=window.until)
     return _heatmap_dto(h)
+
+
+# ──────────────────────────────────────────────────────────────────
+# /anomalies
+# ──────────────────────────────────────────────────────────────────
+
+
+def _anomaly_service() -> AnomalyService:
+    return AnomalyService()
+
+
+@router.get(
+    "/{store_id}/anomalies",
+    response_model=AnomaliesListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Detected anomalies (queue spikes, conversion drops, dead zones).",
+)
+async def get_anomalies(
+    store_id: str,
+    window: _Window = Depends(),
+    svc: AnomalyService = Depends(_anomaly_service),
+) -> AnomaliesListResponse:
+    structlog.contextvars.bind_contextvars(store_id=store_id)
+    items = svc.list_for_store(store_id, since=window.since, until=window.until)
+
+    if items:
+        win_start = min(a.window_start for a in items)
+        win_end = max(a.window_end for a in items)
+    else:
+        # No anomalies → echo the requested window so consumers can correlate.
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(tz=timezone.utc)
+        win_end = window.until or now
+        win_start = window.since or (win_end - timedelta(hours=1))
+
+    return AnomaliesListResponse(
+        store_id=store_id,
+        window_start=win_start,
+        window_end=win_end,
+        count=len(items),
+        anomalies=[
+            AnomalyResponse(
+                type=a.type.value,
+                severity=a.severity.value,
+                message=a.message,
+                suggested_action=a.suggested_action,
+                detected_at=a.detected_at,
+                window_start=a.window_start,
+                window_end=a.window_end,
+                details=a.details,
+            )
+            for a in items
+        ],
+    )

@@ -169,6 +169,8 @@ python -m pipeline.run --detector synthetic --api-url http://localhost:8000
 curl http://localhost:8000/stores/ST1008/metrics
 curl http://localhost:8000/stores/ST1008/funnel
 curl http://localhost:8000/stores/ST1008/heatmap
+curl http://localhost:8000/stores/ST1008/anomalies
+curl http://localhost:8000/health
 ```
 
 The synthetic Brigade scenario walks 8 visitors (1 buyer / 2 re-entry tracks

@@ -5,6 +5,8 @@ Idempotency: same (`store_id`, `txn_id`) pair never produces a duplicate row.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
@@ -85,8 +87,22 @@ class POSRepository:
             {
                 "txn_id": r.txn_id,
                 "store_id": r.store_id,
-                "timestamp": r.timestamp,
+                "timestamp": _utc(r.timestamp),
                 "basket_inr": float(r.basket_inr),
             }
             for r in rows
         ]
+
+
+def _utc(ts: datetime | None) -> datetime | None:
+    """Tag a naive datetime as UTC. Idempotent for already-aware values.
+
+    SQLite drops tzinfo from `DateTime(timezone=True)` columns; Postgres
+    preserves it. Normalising on read keeps every downstream timestamp
+    comparable without per-call defensive code.
+    """
+    if ts is None:
+        return None
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc)

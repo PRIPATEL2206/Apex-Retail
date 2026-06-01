@@ -137,6 +137,10 @@ class EventRepository:
         Returns dicts (not ORM rows) so the analytics layer stays decoupled
         from SQLAlchemy. Sort order is (person_id, timestamp) which is exactly
         what `app.services.sessions.build_sessions` expects.
+
+        SQLite drops tzinfo on round-trip from `DateTime(timezone=True)`
+        columns — we tag every timestamp UTC on the way out so downstream
+        code never has to mix naive and aware datetimes.
         """
         from sqlalchemy import asc
 
@@ -174,7 +178,7 @@ class EventRepository:
                 "event_type": r.event_type,
                 "store_id": r.store_id,
                 "camera_id": r.camera_id,
-                "timestamp": r.timestamp,
+                "timestamp": _utc(r.timestamp),
                 "track_id": r.track_id,
                 "person_id": r.person_id,
                 "zone_id": r.zone_id,
@@ -185,6 +189,15 @@ class EventRepository:
             }
             for r in rows
         ]
+
+
+def _utc(ts: datetime | None) -> datetime | None:
+    """Tag a naive datetime as UTC. Idempotent for already-aware values."""
+    if ts is None:
+        return None
+    if ts.tzinfo is None:
+        return ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(timezone.utc)
 
 
 def _to_model(ev: Event, *, received_at: datetime) -> EventModel:

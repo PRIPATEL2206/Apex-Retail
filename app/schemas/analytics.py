@@ -82,3 +82,29 @@ class HeatmapResponse(BaseModel):
     unique_visitors: int = Field(ge=0)
     zones: list[ZoneHeatResponse]
     data_confidence: Literal["ok", "low"]
+
+
+# ──────────────────────────────────────────────────────────────────
+# Anomalies
+# ──────────────────────────────────────────────────────────────────
+
+
+class AnomalyResponse(BaseModel):
+    """Wire shape for one entry in `GET /stores/{store_id}/anomalies`."""
+
+    type: Literal["queue_spike", "conversion_drop", "dead_zone"]
+    severity: Literal["info", "warn", "critical"]
+    message: str
+    suggested_action: str
+    detected_at: datetime
+    window_start: datetime
+    window_end: datetime
+    details: dict
+
+
+class AnomaliesListResponse(BaseModel):
+    store_id: str
+    window_start: datetime
+    window_end: datetime
+    count: int = Field(ge=0)
+    anomalies: list[AnomalyResponse]

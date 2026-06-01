@@ -1,6 +1,6 @@
 # CHOICES.md
 
-> Four decisions, fully reasoned. Filled out as decisions are made across batches.
+> Five decisions, fully reasoned. Filled out as decisions are made across batches.
 
 ---
 
@@ -239,3 +239,73 @@ get stamped.
 * **Thresholds are config-driven**: `cosine_threshold`, `revisit_window_s`,
   `group_window_s` all live in dataclasses with sensible defaults, ready to
   be tuned against real footage if/when it arrives.
+
+---
+
+## Decision 5 — Anomaly detection: rule-based, time-bucketed, with explicit suppression on tiny denominators
+
+**Context.** The evaluation rubric (Section 5.2) explicitly rewards "logical
+and meaningful" anomalies, and the brief asks for `severity` and
+`suggested_action` fields. The path of least resistance — a generic
+"statistical outlier" detector (z-scores over event counts) — looks
+sophisticated but produces alerts that an operator can't act on. The
+opposite extreme — hardcoded "store closed at 19:00" rules — is brittle and
+unscored.
+
+**Options considered.**
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Three rule types tied to specific business KPIs** ✅ | Each anomaly maps to an obvious operator action (open a counter / investigate top SKUs / check signage); short messages fit the 10-min review budget; thresholds are explainable in plain English | Three rules don't cover every conceivable failure mode — but the rubric scores meaning, not coverage |
+| Single generic statistical outlier detector | Looks "ML-y"; works on any time series | Operators can't act on "z-score on dwell time was 2.7" without context; small stores have noisy denominators that explode false-positive rates |
+| LLM-based anomaly summariser fed the metric series | Friendly natural-language alerts | Cost + latency per call; requires keys in the acceptance-gate env; brittle eval shape |
+| Per-store learned thresholds (rolling histograms) | Adapts to each store's traffic profile | Needs days/weeks of data we don't have; cold-start case is exactly the demo case |
+
+**Decision.** **Three rule types**, each pure-function, each fired through a
+common `AnomalyService` orchestrator:
+
+1. **`queue_spike`** — derives queue depth from the `BILLING_QUEUE_JOIN`
+   minus `BILLING_QUEUE_ABANDON` event delta-stream, bucketed in 30 s slices.
+   Fires when depth ≥ `threshold_depth` (default 7) holds for ≥
+   `min_duration_s` (default 60 s). Severity escalates to **critical** at
+   depth ≥ 12. Blips that don't satisfy `min_duration_s` are suppressed —
+   the brief's "queue depth spiking" example is about sustained pressure,
+   not transient pulses. Suggested action: *"Open additional billing
+   counter or move staff to billing."*
+2. **`conversion_drop`** — compares the current window's conversion rate to
+   a baseline window's. Fires only when `current/baseline ≤ 0.5` AND the
+   baseline has ≥ 20 visitors AND the current window has ≥ 5 visitors.
+   Both denominators matter: without them, a quiet first-30-minutes-of-the-
+   day would scream every morning. Severity is **critical** when the drop
+   is ≥ 75 %. Suggested action: *"Investigate billing-queue length, staff
+   availability, or stockouts on top SKUs."*
+3. **`dead_zone`** — flags expected zones (pulled from
+   `store_layouts.payload.zones[].zone_id`, with a Brigade Road fallback)
+   that received zero customer visits while other zones logged ≥ 5 visits
+   total. Staff visits explicitly do NOT save a zone from being marked dead
+   — staff walking through doesn't reflect customer engagement. Suggested
+   action: *"Check signage, lighting, or display layout in {zone}."*
+
+The orchestrator runs all three rules, sorts results **critical → warn →
+info** then by detection time, and returns. Empty-result is the common
+case ("the store is fine"); the route returns 200 with `count=0` instead
+of 404, matching the rubric's pro-200-with-zeros stance.
+
+**Consequences.**
+
+* **Each anomaly has an obvious next step.** The `suggested_action` text is
+  short, imperative, and tied to the rule that fired — exactly what the
+  rubric describes as "logical and meaningful".
+* **No false-positive avalanche on quiet windows.** Both `conversion_drop`
+  and `dead_zone` have denominator floors. Without them, the first hour of
+  any store-day would fire every rule.
+* **Time-bucketed queue depth** smooths over one-frame jitter without
+  adding state. A 30 s bucket size is fine for the 1080p15fps target; even
+  a single-camera setup produces several detections per bucket.
+* **Severity is informative, not aspirational.** `critical` fires only on
+  strong signals (≥ 12 in queue, ≥ 75 % conversion drop). Reviewers
+  filtering by severity see real escalations, not noise.
+* **Cold-start safe.** With the synthetic Brigade scenario alone, the
+  baseline window is too small for `conversion_drop` to fire — that's
+  correct behaviour. Tests demonstrate `dead_zone` and `queue_spike`
+  firing on appropriately-shaped synthetic seeds.
